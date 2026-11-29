@@ -40,12 +40,20 @@ BASE = "https://www.wenku8.cc"  # 兼容旧引用；实际请求统一走 _base(
 #   - 指数退避 + Retry-After 对应它的 HttpRequestRetry。
 #   - 图片走独立图床、不过闸门（与它一致）。
 class _SiteGate:
-    """进程级可动态调整的计数闸门（默认 3，对齐 LightNovelReader）。"""
+    """进程级计数闸门 + 429 全局冷却窗口。
+
+    - 并发闸门：默认 3（对齐 LightNovelReader Semaphore(3)），硬顶 3。
+    - 冷却窗口：任一线程撞到 HTTP 429 就设置全局冷却截止时间，期间所有
+      线程拿 slot 前一律等待。Semaphore 只限"同时在途数"，挡不住细水长流的
+      累计频率限流；冷却窗口补上这一环——这正是 2026-11-29 日志里 2609 条
+      全 429、持续 35 分钟的根因对症修复。
+    """
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._limit = 3
         self._active = 0
+        self._cooldown_until = 0.0
 
     def _configured_limit(self) -> int:
         try:  # 设置值 = 用户可调；读失败用蓝本默认 3
@@ -56,11 +64,39 @@ class _SiteGate:
         except Exception:  # noqa: BLE001
             return 3
 
+    def penalize(self, seconds: float) -> None:
+        """撞到 429 后延长全局冷却（取当前截止与新截止的较大值）。"""
+        import time as _t
+        until = _t.monotonic() + max(0.0, float(seconds))
+        with self._cond:
+            if until > self._cooldown_until:
+                self._cooldown_until = until
+                self._cond.notify_all()  # 唤醒等待者重新检查冷却截止时间
+
+    def wait_cooldown(self) -> float:
+        """等待当前全局冷却结束，返回实际等待秒数（无冷却则立即返回 0）。"""
+        import time as _t
+        t0 = _t.monotonic()
+        with self._cond:
+            while True:
+                remain = self._cooldown_until - _t.monotonic()
+                if remain <= 0:
+                    break
+                self._cond.wait(min(remain, 1.0))
+        return _t.monotonic() - t0
+
     @contextmanager
     def slot(self):
+        import time as _t
         limit = self._configured_limit()
         with self._cond:
-            # 限制随设置收紧：当前并发已超过新上限时等降到上限再放新请求
+            # 先过冷却窗口：站点刚返回 429 时，全局暂停发请求给限流窗口恢复
+            while True:
+                remain = self._cooldown_until - _t.monotonic()
+                if remain <= 0:
+                    break
+                self._cond.wait(min(remain, 1.0))
+            # 再过并发闸门：当前并发已超过新上限时等降到上限再放新请求
             while self._active >= limit:
                 self._cond.wait()
             self._active += 1
@@ -120,19 +156,52 @@ def _looks_like_block_page(resp, html: str = "") -> bool:
     return False
 
 
-def _retry_delay(i: int, resp=None) -> float:
-    """指数退避 + 抖动；尊重 Retry-After。避免固定短间隔引发重试风暴。"""
-    import random as _rnd
-    delay = min(4.0, 0.5 * (2 ** i)) + _rnd.uniform(0, 0.4)
-    if resp is not None:
+def _is_rate_limited(resp) -> bool:
+    """是否站点限流（HTTP 429）。2026-11-29 日志 2609 条失败全是 429。"""
+    return resp is not None and int(getattr(resp, "status_code", 0) or 0) == 429
+
+
+def _retry_after_seconds(resp) -> float:
+    """解析 Retry-After（秒或 HTTP 日期），失败返回 0。"""
+    if resp is None:
+        return 0.0
+    try:
+        headers = getattr(resp, "headers", {}) or {}
+        key = next((k for k in headers if str(k).lower() == "retry-after"), None)
+        if key is None:
+            return 0.0
+        raw = str(headers[key]).strip()
         try:
-            headers = getattr(resp, "headers", {}) or {}
-            key = next((k for k in headers if str(k).lower() == "retry-after"), None)
-            if key is not None:
-                retry_after = float(headers[key])
-                delay = min(10.0, max(delay, retry_after))
-        except (TypeError, ValueError):  # noqa: BLE001
-            pass
+            return max(0.0, float(raw))
+        except ValueError:
+            from email.utils import parsedate_to_datetime
+            from datetime import datetime, timezone
+            dt = parsedate_to_datetime(raw)
+            if dt is None:
+                return 0.0
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def _retry_delay(i: int, resp=None) -> float:
+    """退避；429 限流用长冷却，其余用指数退避，尊重 Retry-After。
+
+    2026-11-29 实测：站点正文接口返回 429（拦截页 8576 字节）持续 35 分钟，
+    旧版退避上限仅 4 秒，重试只会不断撞墙并加重限流。现在 429 用阶梯长冷却
+    （15s→30s→60s），有 Retry-After 则以它为准（上限放宽到 120s）。
+    """
+    import random as _rnd
+    if _is_rate_limited(resp):
+        ra = _retry_after_seconds(resp)
+        base = max(15.0 * (2 ** i), ra) if ra > 0 else 15.0 * (2 ** i)
+        return min(120.0, base) + _rnd.uniform(0, 1.0)
+    delay = min(4.0, 0.5 * (2 ** i)) + _rnd.uniform(0, 0.4)
+    ra = _retry_after_seconds(resp)
+    if ra > 0:
+        delay = min(120.0, max(delay, ra))
     return delay
 
 
@@ -168,8 +237,14 @@ def _get_with_retry(sess, url: str, timeout: int = 20, attempts: int = 3,
                 except Exception:  # noqa: BLE001 - validate 异常不当成功
                     bad = True
             if bad:
+                delay = _retry_delay(i, resp)
+                if _is_rate_limited(resp):
+                    # 429：站点明确限流。设置进程级冷却窗口，让所有线程一起
+                    # 暂停发请求，避免其它 worker 继续撞墙加重限流（日志实证：
+                    # rescue 轮 attempts=2 有 1715 条，全在限流高峰期徒劳重试）。
+                    _SITE_GATE.penalize(delay)
                 if i < tries - 1:
-                    _time.sleep(_retry_delay(i, resp))
+                    _time.sleep(delay)
                     continue
                 return resp  # 最后一次：返回给调用方判定，不无限重试
             return resp

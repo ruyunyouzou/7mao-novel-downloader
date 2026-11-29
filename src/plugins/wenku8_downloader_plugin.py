@@ -29,6 +29,7 @@ class _SharedMeta:
     def __init__(self) -> None:
         self.detail: dict = {}     # book_id -> detail dict
         self.catalog: dict = {}    # book_id -> catalog list
+        self.texts: dict = {}      # (book_id, chapter_key) -> 正文（跨任务共享）
         self._locks: dict = {}     # book_id -> threading.Lock
         self._guard = threading.Lock()
 
@@ -39,6 +40,16 @@ class _SharedMeta:
                 lock = threading.Lock()
                 self._locks[key] = lock
             return lock
+
+    def text_get(self, key: str):
+        with self._guard:
+            return self.texts.get(key)
+
+    def text_set(self, key: str, text: str) -> None:
+        if not text:  # 只缓存成功正文，失败留给重试
+            return
+        with self._guard:
+            self.texts[key] = text
 
 
 _SHARED_META = _SharedMeta()
@@ -364,7 +375,11 @@ class Wenku8BookSource(BookSource):
         在全书抓完后统一并发下载一次（见 _download_all_images）。
         """
         ckey = self._chapter_cache_key(chapter)
-        cached = self._text_cache.get(ckey)
+        # 进程级共享 key：带 book_id 前缀，避免跨书章节 id 碰撞。
+        # 3 个任务下同一本书时，第一个抓到的正文写共享缓存，其余直接复用，
+        # 不再各抓各的 311 章（2026-11-29 日志：3 任务累计 2609 次 429）。
+        shared_key = f"{self._aid}:{ckey}" if self._aid else ckey
+        cached = _SHARED_META.text_get(shared_key) or self._text_cache.get(ckey)
         if cached:
             return cached
         from gui.wenku8_core.wenku8_reader import (
@@ -386,6 +401,7 @@ class Wenku8BookSource(BookSource):
             )
         if text and ckey:
             self._text_cache[ckey] = text
+            _SHARED_META.text_set(shared_key, text)
         return text
 
     def chapter_text(self, ctx, chapter: dict, session, report) -> str:
@@ -475,9 +491,14 @@ class Wenku8BookSource(BookSource):
         #   - 轮间 1s→2s→4s，给站点限流窗口恢复时间；
         #   - 补抓并发逐轮减半，第一轮失败多说明被限流，主动降速而非加压。
         failed = [i for i in range(total) if not results.get(i)]
+        # 429 限流感知：正文抓取撞到 429 时会在进程级闸门上设置全局冷却窗口。
+        # rescue 轮必须等这个冷却结束再发，否则就是在限流高峰期徒劳重试
+        # （2026-11-29 日志：rescue attempts=2 有 1715 条，全撞在 429 上）。
+        from gui.wenku8_core.wenku8_reader import _SITE_GATE
         for rescue_round in range(1, 4):
             if not failed:
                 break
+            _SITE_GATE.wait_cooldown()  # 等待 429 全局冷却结束（无冷却则立即返回）
             _time.sleep(min(4.0, 2 ** (rescue_round - 1)))
             rescue_workers = max(2, workers // (2 ** rescue_round))
             pool2 = ThreadPoolExecutor(max_workers=rescue_workers)

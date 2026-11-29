@@ -1394,12 +1394,12 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                             _diag_hint = "近因：" + "、".join(_parts) + "。"
                 except Exception:  # noqa: BLE001 - 摘要只为提示，绝不影响失败抛出
                     pass
+            # 近因必须放最前：Windows 系统气泡通知有字数上限，长文案会被截在
+            # 尾部。把最有诊断价值的 HTTP 分布顶到第一屏，确保用户截图即可自证。
             raise QimaoError(
-                f"下载不完整：{len(catalog)} 章中有 {chapters_failed} 章正文经多轮重试仍未取到"
-                f"（网络波动或站点拦截）。已丢弃残缺文件；"
-                f"请在设置里把「文库8并发线程数」降到 2-4 后重试。"
-                + (_diag_hint or "")
-                + "若仍失败，请把 ~/.qimao_gui/logs/ 下当天日志发给开发者。"
+                (_diag_hint or "")
+                + f"下载不完整：{len(catalog)} 章中有 {chapters_failed} 章正文经多轮重试仍未取到，"
+                + "已丢弃残缺文件。若仍失败请把日志发给开发者。"
             )
         report(100)
 
