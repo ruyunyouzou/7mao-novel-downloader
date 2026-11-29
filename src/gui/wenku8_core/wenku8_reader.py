@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import re
+import threading
 import time as _time
+from contextlib import contextmanager
 from typing import Any, Dict, List
 from urllib.parse import urljoin
 
@@ -22,6 +24,55 @@ except Exception:  # noqa: BLE001 - 核心层/离线单测可能没有 GUI 包
 from .wenku8_auth import make_session, get_base_url
 
 BASE = "https://www.wenku8.cc"  # 兼容旧引用；实际请求统一走 _base()
+
+
+# ---- 进程级文库8请求闸门（蓝本：LightNovelReader 的 Semaphore(3)）--------
+# 设计来源：dmzz-yyhyy/LightNovelReader（2.4k★ 成熟项目）的文库8内核，
+# 其网络层就一句 requestLimiter = Semaphore(3)，所有请求 withPermit 过闸门。
+# 这是经真实站点长期验证的稳定并发值——文库8/Cloudflare 对高并发极敏感，
+# 8 线程正文 + 多任务叠加（3×8=24，含图片最坏 72）必然触发风控。
+#
+# 我们现在把并发模型整体对齐到该蓝本：
+#   - 进程级闸门：整个进程对文库8站点的并发请求数硬顶在 3（默认），
+#     无论队列里跑几个任务、每个任务内部开几线程，都不再叠加放大。
+#   - 详情/目录进程级缓存 + coalesce 合并（见 wenku8_downloader_plugin.py）
+#     对应它的 ProxyCached + ProxyCoalescing。
+#   - 指数退避 + Retry-After 对应它的 HttpRequestRetry。
+#   - 图片走独立图床、不过闸门（与它一致）。
+class _SiteGate:
+    """进程级可动态调整的计数闸门（默认 3，对齐 LightNovelReader）。"""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._limit = 3
+        self._active = 0
+
+    def _configured_limit(self) -> int:
+        try:  # 设置值 = 用户可调；读失败用蓝本默认 3
+            from ..datastore import DataStore
+            v = int(DataStore().settings_get("wenku8_concurrent_workers", 3) or 3)
+            # 硬顶 3：对齐蓝本 Semaphore(3)，老版本存过 8 也会被钳到安全值
+            return max(1, min(3, v))
+        except Exception:  # noqa: BLE001
+            return 3
+
+    @contextmanager
+    def slot(self):
+        limit = self._configured_limit()
+        with self._cond:
+            # 限制随设置收紧：当前并发已超过新上限时等降到上限再放新请求
+            while self._active >= limit:
+                self._cond.wait()
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._active -= 1
+                self._cond.notify_all()
+
+
+_SITE_GATE = _SiteGate()
 
 
 def _base() -> str:
@@ -105,7 +156,10 @@ def _get_with_retry(sess, url: str, timeout: int = 20, attempts: int = 3,
     tries = max(1, int(attempts))
     for i in range(tries):
         try:
-            resp = sess.get(url, timeout=timeout)
+            # 进程级闸门：无论几个下载任务，对文库8站点的并发请求都不超过
+            # 设定值，杜绝多任务叠加触发限流（用户 3 任务同下必挂的根因）。
+            with _SITE_GATE.slot():
+                resp = sess.get(url, timeout=timeout)
             last_resp = resp
             bad = _looks_like_block_page(resp)
             if not bad and validate is not None:
@@ -368,7 +422,8 @@ def fetch_book_meta(book_id: str, session=None) -> Dict[str, str]:
     prefix = _index_prefix(bid)
     if not prefix:
         try:
-            resp = sess.get(f"{_base()}/book/{bid}.htm", timeout=20)
+            with _SITE_GATE.slot():
+                resp = sess.get(f"{_base()}/book/{bid}.htm", timeout=20)
             prefix = _novel_prefix(_decode(resp), bid)
         except Exception:  # noqa: BLE001
             prefix = ""
@@ -528,6 +583,17 @@ def fetch_catalog(book_id: str, session=None) -> List[Dict]:
             return app_catalog
     except Exception:  # noqa: BLE001
         pass
+    # 目录全空可观测：写诊断日志，记录 book_id / 索引分类号 / 是否拿到详情页。
+    # 下次再出「目录为空，无法下载」可从日志判定是限流拦截还是站点改版。
+    if _diag_logger is not None:
+        try:
+            _diag_logger.warning(
+                f"目录抓取全空 aid={bid} index_prefix={index_prefix or '-'} "
+                f"detail_html={'yes' if detail_html else 'no'} rounds=3 "
+                f"→ 多为站点限流/拦截(并发叠加)或目录结构变更",
+                tag="wenku8.catalog_empty")
+        except Exception:  # noqa: BLE001 - 日志绝不影响返回
+            pass
     return []
 
 

@@ -9,6 +9,7 @@
 
 import os
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -16,6 +17,31 @@ from gui.plugin.base import (
     Plugin, PluginMeta, DownloaderBase, DownloadResult, DownloadCancelled,
 )
 from gui.qimao_core import BookSource, build_txt, sanitize_filename
+
+
+# ---- 进程级详情/目录共享缓存 + singleflight（同书重复入队撞车根治）------
+# 队列并发 3，每个任务各 new 一个 Wenku8BookSource，实例缓存互不共享。
+# 同一本书被入队 3 次时，3 个任务会同时发 3 份 fetch_detail + fetch_catalog
+# 打同一个详情页/目录页 → 触发限流 → 「目录为空，无法下载」（用户实测）。
+# 修法：缓存提到模块级共享；同一 book_id 的并发请求用 per-key 锁 singleflight，
+# 第一个任务抓、其余任务等待并复用结果，绝不重复打站。
+class _SharedMeta:
+    def __init__(self) -> None:
+        self.detail: dict = {}     # book_id -> detail dict
+        self.catalog: dict = {}    # book_id -> catalog list
+        self._locks: dict = {}     # book_id -> threading.Lock
+        self._guard = threading.Lock()
+
+    def key_lock(self, key: str) -> threading.Lock:
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._locks[key] = lock
+            return lock
+
+
+_SHARED_META = _SharedMeta()
 
 
 def _official_cover_bytes_for(book_id) -> bytes:
@@ -100,46 +126,74 @@ class Wenku8BookSource(BookSource):
 
     def fetch_detail(self, book_id: str, session) -> dict:
         key = str(book_id)
-        cached = self._detail_cache.get(key)
+        # 进程级缓存优先：同一本书在别的下载任务里已抓过就直接用，零网络。
+        cached = _SHARED_META.detail.get(key)
         if cached is not None:
+            self._detail_cache[key] = cached
             return cached
         from gui.wenku8_core.wenku8_reader import fetch_detail
-        sess = self._session(session)
-        d = fetch_detail(book_id, sess)
-        result = {
-            "title": str(d.get("title") or ""),
-            "author": str(d.get("author") or ""),
-            "intro": str(d.get("intro") or ""),
-            "cover": str(d.get("cover") or ""),
-        }
-        self._detail_cache[key] = result
-        return result
+        # singleflight：同一本书并发只放一个真请求，其余等待复用，杜绝
+        # 3 任务同书同时打详情页触发限流。
+        with _SHARED_META.key_lock("detail:" + key):
+            cached = _SHARED_META.detail.get(key)
+            if cached is not None:
+                self._detail_cache[key] = cached
+                return cached
+            sess = self._session(session)
+            d = fetch_detail(book_id, sess)
+            result = {
+                "title": str(d.get("title") or ""),
+                "author": str(d.get("author") or ""),
+                "intro": str(d.get("intro") or ""),
+                "cover": str(d.get("cover") or ""),
+            }
+            _SHARED_META.detail[key] = result
+            self._detail_cache[key] = result
+            return result
 
     def fetch_catalog(self, book_id: str, session) -> list:
         key = str(book_id)
-        cached = self._catalog_cache.get(key)
-        if cached is not None:
-            self._total = len(cached)
-            return cached
         from gui.wenku8_core.wenku8_reader import (
             resolve_book_id, fetch_catalog, fetch_book_meta,
         )
-        sess = self._session(session)
         self._aid = resolve_book_id(book_id) or str(book_id or "").strip()
-        raw = fetch_catalog(book_id, sess)
-        # App API 目录自带 app_cid/vol，走 do=text 正文，无需网页 novel 前缀
-        self._app_mode = any(str(ch.get("app_cid") or "").isdigit() for ch in raw)
-        self._prefix = ""
-        if not self._app_mode:
-            # 仅网页目录通道可用时才需要前缀（兼容旧线路）
-            meta = fetch_book_meta(book_id, sess)
-            self._prefix = meta.get("novel_prefix", "")
-        # 归一为「卷/集/章」层级：title 精简为纯章名，vol/sub 记录分组。
-        from gui.hierarchy import normalize_catalog_safe
-        raw = normalize_catalog_safe(raw)
-        self._total = len(raw)
-        self._catalog_cache[key] = raw
-        return raw
+
+        def _adopt(payload) -> list:
+            """把共享目录(含 prefix/app_mode)回填本实例状态，每实例都要做。"""
+            norm, prefix, app_mode = payload
+            self._app_mode = app_mode
+            self._prefix = prefix
+            self._total = len(norm)
+            self._catalog_cache[key] = norm
+            return norm
+
+        cached = _SHARED_META.catalog.get(key)
+        if cached is not None:
+            return _adopt(cached)
+        sess = self._session(session)
+        # singleflight：同一本书的目录只抓一次，其余并发任务等待复用。
+        with _SHARED_META.key_lock("catalog:" + key):
+            cached = _SHARED_META.catalog.get(key)
+            if cached is not None:
+                return _adopt(cached)
+            raw = fetch_catalog(book_id, sess)
+            # App API 目录自带 app_cid/vol，走 do=text 正文，无需网页 novel 前缀
+            app_mode = any(str(ch.get("app_cid") or "").isdigit() for ch in raw)
+            prefix = ""
+            if not app_mode:
+                # 仅网页目录通道可用时才需要前缀（兼容旧线路）
+                meta = fetch_book_meta(book_id, sess)
+                prefix = meta.get("novel_prefix", "")
+            from gui.hierarchy import normalize_catalog_safe
+            raw = normalize_catalog_safe(raw)
+            self._app_mode = app_mode
+            self._prefix = prefix
+            self._total = len(raw)
+            self._catalog_cache[key] = raw
+            # 只缓存非空目录；空结果不缓存，允许下一轮重试（避免一次抖动被钉死）
+            if raw:
+                _SHARED_META.catalog[key] = (raw, prefix, app_mode)
+            return raw
 
     def prefetch_book(self, book_id: str, session, on_progress=None):
         """全书预取一次，正文写入缓存，供多卷导出复用。
@@ -348,12 +402,15 @@ class Wenku8BookSource(BookSource):
         """并发预取全书正文（文库8逐章请求，20 章小书可直接并发）。"""
         import time as _time
         from concurrent.futures import ThreadPoolExecutor, as_completed
+        # 对齐 LightNovelReader 的稳定并发模型：正文低并发（默认 3）。
+        # 进程级闸门（wenku8_reader._SITE_GATE）已把对站点的并发硬顶在 3，
+        # 这里同步默认值，避免开一堆线程却在闸门排队空转。
         try:
             from gui.datastore import DataStore
-            workers = int(DataStore().settings_get("wenku8_concurrent_workers", 8) or 8)
+            workers = int(DataStore().settings_get("wenku8_concurrent_workers", 3) or 3)
         except Exception:  # noqa: BLE001
-            workers = 8
-        workers = max(1, min(16, workers))
+            workers = 3
+        workers = max(1, min(3, workers))  # 硬顶 3，对齐蓝本 Semaphore(3)
         total = len(catalog)
         if total <= 1:
             texts = [self._chapter_text_only(ch, session) for ch in catalog]

@@ -626,10 +626,10 @@ def build_settings_more(win) -> QWidget:
     wk_row = QHBoxLayout()
     wk_row.addWidget(_hint(tr("more.wenku8_workers")))
     win.wenku8_workers_spin = QSpinBox()
-    win.wenku8_workers_spin.setRange(1, 16)
+    win.wenku8_workers_spin.setRange(1, 3)
     win.wenku8_workers_spin.setToolTip(tr("more.wenku8_workers_tip"))
-    win.wenku8_workers_spin.setValue(int(
-        store.settings_get("wenku8_concurrent_workers", 8) or 8))
+    win.wenku8_workers_spin.setValue(max(1, min(3, int(
+        store.settings_get("wenku8_concurrent_workers", 3) or 3))))
     win.wenku8_workers_spin.valueChanged.connect(
         lambda v: store.settings_set("wenku8_concurrent_workers", int(v)))
     wk_row.addWidget(win.wenku8_workers_spin)
