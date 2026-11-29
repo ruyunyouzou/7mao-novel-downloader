@@ -787,13 +787,13 @@ class ReaderView(QWidget):
         return out[:8]
 
     def _refresh_cover_wall(self) -> None:
-        # 清空旧卡片：setParent(None) 同步移出父控件，避免 deleteLater
-        # 在无事件循环场景下未真正删除、导致新旧封面叠加
+        # 清空旧卡片：takeAt 已移出布局，hide() 同步隐藏避免新旧封面叠加，
+        # 再 deleteLater；不用 setParent(None)（会变无 parent 顶层窗口闪白框）
         while self.cover_grid.count():
             item = self.cover_grid.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.hide()
                 w.deleteLater()
         books = self._recent_books()
         if not books:

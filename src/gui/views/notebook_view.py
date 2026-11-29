@@ -595,7 +595,7 @@ class NotebookDetailDialog(QDialog):
             it = lay.takeAt(0)
             w = it.widget()
             if w is not None:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
 
         grouped = self._group_by_chapter(items)
@@ -858,7 +858,7 @@ class NotebookView(QWidget):
             if w:
                 if isinstance(w, NotebookCard):
                     w.cover.clear_loader()
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
         cols = 3
         for i, b in enumerate(books):

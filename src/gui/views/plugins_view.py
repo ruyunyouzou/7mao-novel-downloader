@@ -474,7 +474,7 @@ class PluginsView(QWidget):
             it = self.host_lay.takeAt(0)
             w = it.widget()
             if w is not None:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
         self._cards.clear()
         self._group_widgets.clear()

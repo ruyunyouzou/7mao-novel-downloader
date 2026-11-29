@@ -494,6 +494,23 @@ QLabel#queueVolPct[volState="done"], QLabel#queueVolState[volState="done"] {{ co
 QLabel#queueVolPct[volState="failed"], QLabel#queueVolState[volState="failed"] {{ color: #e07a7a; }}
 QLabel#queueVolIdx[volState="waiting"], QLabel#queueVolPct[volState="waiting"],
 QLabel#queueVolState[volState="waiting"] {{ color: #777; }}
+/* 方案A：分卷实时摘要标签（主进度条下方，一眼可见） */
+QLabel#queueVolLive {{
+    color: {ACCENT}; font-size: 11px; font-weight: bold;
+    background: rgba(38,198,218,.08); border-left: 3px solid {ACCENT};
+    border-radius: 4px; padding: 5px 9px; margin-top: 2px;
+}}
+/* 方案B：队列底部常驻分卷进度总览面板 */
+QFrame#queueVolPanel {{
+    background: rgba(179,157,219,.07); border: 1px solid rgba(179,157,219,.18);
+    border-radius: 8px;
+}}
+QLabel#queueVolPanelTitle {{ color: {ACCENT}; font-size: 11px; font-weight: bold; }}
+QLabel#queueVolPanelName {{ color: #d5d5d5; font-size: 10px; max-width: 120px; }}
+QLabel#queueVolPanelPct {{ color: {ACCENT}; font-size: 10px; font-weight: bold; min-width: 34px; }}
+QLabel#queueVolPanelPct[volState="done"] {{ color: {SUCCESS}; }}
+QLabel#queueVolPanelPct[volState="waiting"] {{ color: #777; }}
+QLabel#queueVolPanelPct[volState="failed"] {{ color: #e07a7a; }}
 
 /* ============ 消息框 ============ */
 QMessageBox {{
@@ -606,6 +623,22 @@ QLabel#queueVolPct[volState="done"], QLabel#queueVolState[volState="done"] {{ co
 QLabel#queueVolPct[volState="failed"], QLabel#queueVolState[volState="failed"] {{ color: #c0392b; }}
 QLabel#queueVolIdx[volState="waiting"], QLabel#queueVolPct[volState="waiting"],
 QLabel#queueVolState[volState="waiting"] {{ color: #aaa; }}
+/* 方案A：分卷实时摘要标签（浅色） */
+QLabel#queueVolLive {{
+    color: #7E6AA6; font-size: 11px; font-weight: bold;
+    background: #f6f2fc; border-left: 3px solid #7E6AA6;
+    border-radius: 4px; padding: 5px 9px; margin-top: 2px;
+}}
+/* 方案B：队列底部常驻分卷进度总览面板（浅色） */
+QFrame#queueVolPanel {{
+    background: #f6f2fc; border: 1px solid #e0d6f0; border-radius: 8px;
+}}
+QLabel#queueVolPanelTitle {{ color: #7E6AA6; font-size: 11px; font-weight: bold; }}
+QLabel#queueVolPanelName {{ color: #444; font-size: 10px; max-width: 120px; }}
+QLabel#queueVolPanelPct {{ color: #7E6AA6; font-size: 10px; font-weight: bold; min-width: 34px; }}
+QLabel#queueVolPanelPct[volState="done"] {{ color: #4e9c52; }}
+QLabel#queueVolPanelPct[volState="waiting"] {{ color: #aaa; }}
+QLabel#queueVolPanelPct[volState="failed"] {{ color: #c0392b; }}
 {modern_scrollbar_qss(False)}
 QMessageBox {{ background: #fff; }}
 """

@@ -97,7 +97,8 @@ class DownloadDialog(QDialog):
         super().__init__(parent)
         self.book = book
         self.setWindowTitle(tr("dlg.title"))
-        self.setMinimumWidth(500)
+        self.setObjectName("downloadDialog")  # 局部美化样式锚点
+        self.setMinimumWidth(560)
 
         # EPUB 排版默认值（来自全局设置，可在本次下载临时改）
         self._default_chapter_font = chapter_font or "builtin:mashan"
@@ -118,7 +119,40 @@ class DownloadDialog(QDialog):
         outer.addWidget(scroll, 1)
 
         title = book.get("title", "")
-        lay.addWidget(QLabel(tr("dlg.book", title=title)))
+        # 美化：书籍头图卡（封面缩略位 + 书名 + 来源/章节徽章），纯展示。
+        hero = QFrame()
+        hero.setObjectName("dlHero")
+        hero_lay = QHBoxLayout(hero)
+        hero_lay.setContentsMargins(12, 11, 12, 11)
+        hero_lay.setSpacing(12)
+        cover = QLabel(str(title or "书")[:1])
+        cover.setObjectName("dlHeroCover")
+        cover.setFixedSize(44, 60)
+        cover.setAlignment(Qt.AlignCenter)
+        hero_lay.addWidget(cover)
+        hero_info = QVBoxLayout()
+        hero_info.setSpacing(5)
+        name_lbl = QLabel(tr("dlg.book", title=title))
+        name_lbl.setObjectName("dlHeroTitle")
+        name_lbl.setWordWrap(True)
+        hero_info.addWidget(name_lbl)
+        badges = QHBoxLayout()
+        badges.setSpacing(6)
+        src = str(book.get("source", "") or "")
+        src_badge = QLabel({"wenku8": "文库8", "fanqie": "番茄", "qimao": "七猫"}.get(src, src or "书籍"))
+        src_badge.setObjectName("dlBadgeSrc")
+        badges.addWidget(src_badge)
+        if book.get("chapter_count"):
+            cnt_badge = QLabel(f"共 {book.get('chapter_count')} 章")
+            cnt_badge.setObjectName("dlBadgeNum")
+            badges.addWidget(cnt_badge)
+        badges.addStretch()
+        hero_info.addLayout(badges)
+        hero_lay.addLayout(hero_info, 1)
+        lay.addWidget(hero)
+
+        # 分区标题：下载设置
+        lay.addWidget(self._section_title("📥", "下载设置"))
 
         # 格式
         row_fmt = QHBoxLayout()
@@ -153,6 +187,9 @@ class DownloadDialog(QDialog):
         self.end_spin.setEnabled(False)
         self.range_check.toggled.connect(self.start_spin.setEnabled)
         self.range_check.toggled.connect(self.end_spin.setEnabled)
+
+        # 分区标题：文件命名
+        lay.addWidget(self._section_title("📝", "文件命名"))
 
         # 文件名模板
         row_tpl = QHBoxLayout()
@@ -219,6 +256,9 @@ class DownloadDialog(QDialog):
             g_lay.addWidget(clear_btn)
             lay.addWidget(grp)
             self._official_group = grp
+
+        # 分区标题：EPUB 排版
+        lay.addWidget(self._section_title("✨", "EPUB 排版", "仅 EPUB 生效"))
 
         # ===== EPUB 排版选项（仅 EPUB 生效，只影响本次下载）=====
         epub_group = QGroupBox(tr("dlg.epub_group"))
@@ -348,8 +388,9 @@ class DownloadDialog(QDialog):
 
         # 按钮
         btns = QHBoxLayout()
-        ok = QPushButton(tr("dlg.ok"))
+        ok = QPushButton("＋ " + tr("dlg.ok"))
         ok.setDefault(True)
+        ok.setProperty("accent", "true")  # 主按钮：淡紫渐变强调
         ok.clicked.connect(self.accept)
         cancel = QPushButton(tr("dlg.cancel"))
         cancel.clicked.connect(self.reject)
@@ -357,6 +398,75 @@ class DownloadDialog(QDialog):
         btns.addWidget(cancel)
         btns.addWidget(ok)
         outer.addLayout(btns)
+
+        self._apply_beauty_style()
+
+    def _apply_beauty_style(self) -> None:
+        """局部美化样式：仅作用于 objectName=downloadDialog 的子控件树。
+
+        只改视觉（配色/圆角/间距/头图卡），不改任何控件类型、objectName 语义、
+        信号连接与 options() 输出，确保下载行为零回归。
+        """
+        self.setStyleSheet("""
+            QDialog#downloadDialog { background: #1c1d24; }
+            /* 滚动区与其内容容器需显式深色，否则 setStyleSheet 覆盖全局后回退浅色 */
+            QDialog#downloadDialog QScrollArea { background: #1c1d24; border: none; }
+            QDialog#downloadDialog QScrollArea > QWidget { background: #1c1d24; }
+            QDialog#downloadDialog QScrollArea > QWidget > QWidget { background: #1c1d24; }
+            QDialog#downloadDialog QLabel { color: #b9b9c4; font-size: 12.5px; }
+
+            /* 书籍头图卡 */
+            QFrame#dlHero {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+                    stop:0 #2b2738, stop:1 #24242e);
+                border: 1px solid #3d3550; border-left: 3px solid #B39DDB;
+                border-radius: 10px;
+            }
+            QLabel#dlHeroCover {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+                    stop:0 #7E6AA6, stop:1 #3a2f52);
+                color: #f0eafb; font-size: 20px; font-weight: 700;
+                border-radius: 5px;
+            }
+            QLabel#dlHeroTitle { color: #f2eefb; font-size: 15px; font-weight: 700; }
+            QLabel#dlBadgeSrc {
+                color: #d3c2f4; background: rgba(179,157,219,.2);
+                border: 1px solid rgba(179,157,219,.35);
+                border-radius: 20px; padding: 2px 9px; font-size: 10.5px;
+            }
+            QLabel#dlBadgeNum {
+                color: #9fd7a3; background: rgba(129,199,132,.14);
+                border: 1px solid rgba(129,199,132,.3);
+                border-radius: 20px; padding: 2px 9px; font-size: 10.5px;
+            }
+
+            /* 分区标题 */
+            QFrame#dlSectionTitle { background: transparent; }
+            QLabel#dlSectionIcon {
+                background: rgba(179,157,219,.16); border-radius: 6px;
+                padding: 2px 4px; font-size: 12px;
+            }
+            QLabel#dlSectionText { color: #dcd3f0; font-size: 12.5px; font-weight: 600; }
+            QLabel#dlSectionNote { color: #8d8d99; font-size: 10.5px; }
+
+            /* 分组框更贴合卡片风格 */
+            QGroupBox {
+                background: #21222a; border: 1px solid #32323b;
+                border-radius: 9px; margin-top: 12px; padding: 10px 12px 12px;
+            }
+            QGroupBox::title {
+                color: #dcd3f0; font-size: 12.5px; font-weight: 600;
+                subcontrol-origin: margin; left: 12px; padding: 0 5px;
+            }
+
+            /* 主按钮：淡紫渐变 */
+            QPushButton[accent="true"] {
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+                    stop:0 #B39DDB, stop:1 #7E6AA6);
+                color: #fff; font-weight: 600; border: none;
+                border-radius: 8px; padding: 9px 20px;
+            }
+        """)
 
     # ---------- 分卷导出（仅文库8） ----------
     def _build_volume_panel(self, parent_layout: QVBoxLayout) -> None:
@@ -454,6 +564,27 @@ class DownloadDialog(QDialog):
                 if name:
                     names.append(name)
         return names
+
+    @staticmethod
+    def _section_title(icon: str, text: str, note: str = "") -> QFrame:
+        """分区小标题：图标 + 标题（+ 右侧弱提示），纯展示、零行为改动。"""
+        bar = QFrame()
+        bar.setObjectName("dlSectionTitle")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(2, 6, 2, 3)
+        h.setSpacing(7)
+        ic = QLabel(icon)
+        ic.setObjectName("dlSectionIcon")
+        h.addWidget(ic)
+        t = QLabel(text)
+        t.setObjectName("dlSectionText")
+        h.addWidget(t)
+        if note:
+            n = QLabel(note)
+            n.setObjectName("dlSectionNote")
+            h.addWidget(n)
+        h.addStretch()
+        return bar
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt 约定
         # 对话框关闭时协作取消后台取目录线程。关键：绝不 deleteLater 一个

@@ -433,7 +433,7 @@ class SideNavWidget(QWidget):
         brand_layout.setContentsMargins(4, 0, 4, 0)
         brand_layout.setSpacing(10)
 
-        # 应用 logo：圆角方块 + 猫头融合数字 7 + 右下角下载徽章
+        # 应用 logo：三内核（黄猫/红番茄/白书签环）+ 嵌合书页 + 45°飘带
         from PySide6.QtGui import QPixmap
         from .resource_path import resource_path
         self.logo = QLabel()

@@ -134,9 +134,11 @@ class _LineChart(QWidget):
 
 
 def _stat_card(title: str, value: str, nation: str, color: str,
-               dark: bool) -> QFrame:
+               dark: bool, parent=None) -> QFrame:
     from .. import nation_theme
-    card = QFrame()
+    # 绑定 parent：无 parent 的 QFrame 在 Windows 上会被当作顶层窗口，
+    # 统计页重建时闪出带系统标题栏的空白小框（历史遗留白框）。
+    card = QFrame(parent)
     bg = nation_theme.resolved_card_bg("#242424" if dark else "#fafafa")
     bd = "#343434" if dark else "#e0e0e0"
     card.setStyleSheet(
@@ -287,12 +289,15 @@ class StatsView(QWidget):
     def refresh(self) -> None:
         s = build_stats(self.store)
         self._load_palette()
-        # 清空 grid：setParent(None) 同步移出，避免 deleteLater 在刷新时叠加卡片
+        # 清空 grid：takeAt 已移出布局。旧卡片重新挂回 self（保持子控件身份，
+        # 不变成无 parent 的顶层窗口）再 deleteLater，避免删除前闪白框；
+        # deleteLater 在新卡片 addWidget 后生效，不会叠加。
         while self.grid.count():
             item = self.grid.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.setParent(self)
+                w.hide()
                 w.deleteLater()
         cards = [
             (tr("shelf.read"), str(s["read_events"])),
@@ -303,7 +308,7 @@ class StatsView(QWidget):
             (tr("extras.stat_words"), f"{s['total_words']/10000:.0f}万" if s["total_words"] else "0"),
         ]
         for i, ((t, v), (key, nation)) in enumerate(zip(cards, _STAT_CARDS)):
-            self.grid.addWidget(_stat_card(t, v, nation, self._accent, self.dark),
+            self.grid.addWidget(_stat_card(t, v, nation, self._accent, self.dark, self),
                                 i // 3, i % 3)
 
         # 折线图重建数据 + 配色

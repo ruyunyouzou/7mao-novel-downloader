@@ -3,7 +3,7 @@
 
 首页是 Hero 横幅 + 功能分区卡片网格（国徽图标），点击卡片进入该分区章节
 列表，再点章节进入正文（QTextBrowser 渲染 Markdown + 演示图）。
-小说 Logo（app_logo.png，七猫猫头）保持不变；功能图标全部使用原神国徽。
+小说 Logo（app_logo.png，三内核嵌合书页+飘带）与侧边栏一致；功能图标全部使用原神国徽。
 
 说明书正文来自项目根目录的 `使用说明书.md`，由 help_content.py 负责定位与兜底。
 """
@@ -304,7 +304,7 @@ class HelpView(QWidget):
         head.addWidget(self.back_btn)
 
         self.logo_label = QLabel()
-        self.logo_label.setObjectName("helpLogo")  # 小说 Logo，保持不变
+        self.logo_label.setObjectName("helpLogo")  # 应用 Logo，与侧边栏一致
         self.logo_label.setFixedSize(30, 30)
         logo_path = resource_path("assets", "app_logo.png")
         if logo_path and os.path.isfile(logo_path):

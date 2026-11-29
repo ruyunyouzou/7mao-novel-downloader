@@ -26,7 +26,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QPainter, QLinearGradient
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame, QLabel,
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea, QFrame, QLabel,
     QPushButton, QSpinBox, QStackedWidget, QMenu, QMessageBox, QSizePolicy,
 )
 
@@ -267,6 +267,13 @@ class TaskCard(_CardBase):
         prog.addWidget(self.pct)
         self.body.addLayout(prog)
 
+        # 方案A：分卷导出实时摘要（仅在有逐卷明细时显示），主进度条下方一眼可见
+        self.vol_live = QLabel()
+        self.vol_live.setObjectName("queueVolLive")
+        self.vol_live.setWordWrap(True)
+        self.vol_live.setVisible(False)
+        self.body.addWidget(self.vol_live)
+
         # 右对齐元信息行：章节 / 耗时 / 时间
         self.chapter = self._chip(self.meta)
         self.elapsed = self._chip(self.meta)
@@ -307,7 +314,7 @@ class TaskCard(_CardBase):
         self._vol_expanded = not self._vol_expanded
         self.vol_area.setVisible(self._vol_expanded and bool(self._vol_rows))
         self.vol_toggle.setText(
-            ("收起分卷进度  ▲" if self._vol_expanded else "展开查看每卷进度  ▼")
+            ("收起分卷进度  ▲" if self._vol_expanded else "▼ 展开查看每卷进度 ▼")
         )
         self.vol_toggle.setProperty("expanded", self._vol_expanded)
         self.vol_toggle.style().polish(self.vol_toggle)
@@ -452,11 +459,30 @@ class TaskCard(_CardBase):
         self.time.set_text(str(task.get("created_at", ""))[:16])
 
         # 分卷导出：仅当任务带 volumes_progress 明细时显示可收缩区。
-        vps = list((task.get("extra") or {}).get("volumes_progress") or [])
+        # 纯展示层，数据来自下载任务已写好的 extra，绝不影响下载主流程。
+        try:
+            vps = list((task.get("extra") or {}).get("volumes_progress") or [])
+        except Exception:  # noqa: BLE001 - 展示异常绝不影响下载
+            vps = []
         has_vols = bool(vps)
+        self.vol_live.setVisible(has_vols)
         self.vol_toggle.setVisible(has_vols)
         if has_vols:
             self._fill_volume_area(vps)
+            # 注意：逐卷区始终保持默认折叠，仅点独立箭头才展开（防误触红线，绝不自动弹开）。
+            # 进行中的进度通过下方 vol_live 醒目摘要 + 队列底部常驻面板呈现，无需展开卡片。
+            # 方案A：主进度条下方醒目实时摘要
+            done = sum(1 for v in vps if str(v.get("status") or "") == "done")
+            total = len(vps)
+            running = next(
+                (i + 1 for i, v in enumerate(vps)
+                 if str(v.get("status") or "") == "downloading"), None)
+            if status == "downloading" and running:
+                self.vol_live.setText(f"📂 正在导出第 {running}/{total} 卷 · 已完成 {done} 卷")
+            elif status == "done":
+                self.vol_live.setText(f"📂 {total} 卷已全部导出完成")
+            else:
+                self.vol_live.setText(f"📂 分卷导出 · 共 {total} 卷 · 已完成 {done} 卷")
             self.vol_area.setVisible(self._vol_expanded)
         else:
             self.vol_area.setVisible(False)
@@ -592,8 +618,90 @@ class QueueView(QWidget):
         self.stack.addWidget(self.empty_widget)
         layout.addWidget(self.stack, 1)
 
+        # 方案B：队列底部常驻分卷进度面板（一眼看全所有卷，纯展示）
+        self._build_volume_panel(layout)
+
         self.count_label = QLabel()
         layout.addWidget(self.count_label)
+
+    def _build_volume_panel(self, parent_layout) -> None:
+        """构造底部常驻分卷进度面板：标题 + 每卷进度网格。无分卷任务时整体隐藏。"""
+        self.vol_panel = QFrame()
+        self.vol_panel.setObjectName("queueVolPanel")
+        self.vol_panel.setVisible(False)
+        vp_root = QVBoxLayout(self.vol_panel)
+        vp_root.setContentsMargins(8, 6, 8, 6)
+        vp_root.setSpacing(5)
+        self.vol_panel_title = QLabel()
+        self.vol_panel_title.setObjectName("queueVolPanelTitle")
+        vp_root.addWidget(self.vol_panel_title)
+        # 网格：每行 [卷标签 | 小进度条 | 百分比]，最多 4 列（2 组）
+        self.vol_panel_grid = QGridLayout()
+        self.vol_panel_grid.setContentsMargins(0, 0, 0, 0)
+        self.vol_panel_grid.setHorizontalSpacing(12)
+        self.vol_panel_grid.setVerticalSpacing(4)
+        vp_root.addLayout(self.vol_panel_grid)
+        parent_layout.addWidget(self.vol_panel)
+
+    def _refresh_volume_panel(self, tasks: list) -> None:
+        """用当前所有分卷任务的逐卷明细填充常驻面板（纯读取展示）。"""
+        try:
+            vol_tasks = []
+            for t in tasks or []:
+                try:
+                    vps = list((t.get("extra") or {}).get("volumes_progress") or [])
+                except Exception:  # noqa: BLE001
+                    vps = []
+                if vps:
+                    vol_tasks.append((t, vps))
+            if not vol_tasks:
+                self.vol_panel.setVisible(False)
+                return
+            self.vol_panel.setVisible(True)
+            book = vol_tasks[0][0].get("book", {}) or {}
+            title = str(book.get("title", "") or "分卷任务")
+            if len(vol_tasks) > 1:
+                self.vol_panel_title.setText(f"📂 分卷进度总览 · {title}（+{len(vol_tasks) - 1} 个任务）")
+            else:
+                self.vol_panel_title.setText(f"📂 分卷进度总览 · {title}")
+
+            # 清空旧网格控件
+            while self.vol_panel_grid.count():
+                item = self.vol_panel_grid.takeAt(0)
+                w = item.widget()
+                if w is not None:
+                    w.deleteLater()
+
+            # 展平所有任务的卷到一个网格，每行放 2 组，最多显示 12 卷（6 行）避免面板过高
+            cells = []
+            for t, vps in vol_tasks:
+                bk = str((t.get("book", {}) or {}).get("title", "") or "")
+                for i, v in enumerate(vps):
+                    nm = str(v.get("name") or f"第{i + 1}卷")
+                    if bk and len(vol_tasks) > 1:
+                        nm = f"{bk[:6]}·{nm}"
+                    st = str(v.get("status") or "waiting")
+                    pc = 100 if st == "done" else int(v.get("progress", 0) or 0)
+                    cells.append((nm, st, pc))
+            cells = cells[:12]
+            accent, dark = self._bar_colors()  # QueueView 自身即 view，无 .view 属性
+            for idx, (nm, st, pc) in enumerate(cells):
+                row, col = divmod(idx, 2)
+                name_lbl = QLabel(nm)
+                name_lbl.setObjectName("queueVolPanelName")
+                name_lbl.setToolTip(nm)
+                bar = GlowProgressBar(height=5)
+                bar.apply_colors(accent, dark)
+                bar.setValue(pc)
+                bar.setFlowing(False)
+                pct_lbl = QLabel("完成" if st == "done" else (f"{pc}%" if st != "waiting" else "—"))
+                pct_lbl.setObjectName("queueVolPanelPct")
+                pct_lbl.setProperty("volState", st)
+                self.vol_panel_grid.addWidget(name_lbl, row, col * 3)
+                self.vol_panel_grid.addWidget(bar, row, col * 3 + 1)
+                self.vol_panel_grid.addWidget(pct_lbl, row, col * 3 + 2)
+        except Exception:  # noqa: BLE001 - 面板展示异常绝不影响下载主流程
+            self.vol_panel.setVisible(False)
 
     # ------------------------------------------------------------------ 调度
 
@@ -882,6 +990,9 @@ class QueueView(QWidget):
                 self._cards[tid] = card
                 self.card_layout.insertWidget(self.card_layout.count() - 1, card)
             card.update_data(t, tid == self._selected_id)
+
+        # 方案B：底部常驻分卷进度面板（纯展示，异常已内部兜底）
+        self._refresh_volume_panel(tasks)
 
         active = sum(
             1 for t in tasks if t.get("status") in ("waiting", "downloading", "paused")

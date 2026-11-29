@@ -41,6 +41,7 @@ _API_BY_TAG = "https://api.github.com/repos/{repo}/releases/tags/{tag}"
 _MIRRORS = [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
+    "https://ghproxy.net/",  # 与手动下载渠道保持一致（勿删：第三个可用镜像）
     "",  # 直连兜底
 ]
 _HEADERS = {
@@ -132,7 +133,7 @@ def download_asset(asset: Dict[str, Any], dest: str,
     if not raw_url:
         return {"ok": False, "error": "下载地址为空"}
 
-    last_err = "未知错误"
+    errors: list[str] = []  # 逐个源记录失败原因，全部失败时一并展示，避免只报「直连」误导用户
     for mirror in _MIRRORS:
         url = _with_mirror(raw_url, mirror)
         label = mirror.rstrip("/") or "直连"
@@ -143,11 +144,11 @@ def download_asset(asset: Dict[str, Any], dest: str,
             resp, err = safe_get(url, stream=True, timeout=(10, timeout),
                                  headers={"User-Agent": "xingyu-novel-updater"})
             if resp is None:
-                last_err = f"{label} 连接失败：{_brief(err)}"
+                errors.append(f"{label}：{_brief(err)}")
                 continue
             with resp:
                 if resp.status_code not in (200, 206):
-                    last_err = f"{label} 返回 HTTP {resp.status_code}"
+                    errors.append(f"{label}：HTTP {resp.status_code}")
                     continue
                 total = int(resp.headers.get("Content-Length") or 0) or expect
                 done = 0
@@ -166,7 +167,7 @@ def download_asset(asset: Dict[str, Any], dest: str,
             # 大小校验
             got = os.path.getsize(tmp)
             if expect and abs(got - expect) > 1024:
-                last_err = f"{label} 下载不完整（{got} / 应为 {expect}）"
+                errors.append(f"{label}：下载不完整（{got} / 应为 {expect}）")
                 try:
                     os.remove(tmp)
                 except OSError:
@@ -177,7 +178,7 @@ def download_asset(asset: Dict[str, Any], dest: str,
                 progress_cb(100)
             return {"ok": True, "path": dest, "size": got, "source": label}
         except Exception as exc:  # noqa: BLE001
-            last_err = f"{label} 下载失败：{exc}"
+            errors.append(f"{label}：{_brief(exc)}")
             logger.warning(f"下载源 {label} 失败", exc=exc, tag="update")
             try:
                 if os.path.exists(tmp):
@@ -185,7 +186,9 @@ def download_asset(asset: Dict[str, Any], dest: str,
             except OSError:
                 pass
             continue
-    return {"ok": False, "error": last_err}
+    # 全部镜像/直连失败：列出每个源的真实原因，用户能看出「都试过了」并据此换网络。
+    detail = "；".join(errors) if errors else "未知错误"
+    return {"ok": False, "error": f"所有下载源均失败（{detail}）。请检查网络或点下方镜像手动下载。"}
 
 
 def safe_extract(zip_path: str, target_dir: str, progress_cb=None) -> Dict[str, Any]:

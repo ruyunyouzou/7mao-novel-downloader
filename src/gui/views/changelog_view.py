@@ -424,7 +424,8 @@ class ChangelogView(QWidget):
             item = self._list_lay.takeAt(0)
             w = item.widget()
             if w is not None:
-                w.setParent(None)
+                # takeAt 已从布局移除；不要 setParent(None)——那会把控件变成
+                # 无 parent 的顶层窗口，在 deleteLater 生效前闪出白框。
                 w.deleteLater()
             else:
                 lay = item.layout()
@@ -437,8 +438,7 @@ class ChangelogView(QWidget):
             item = lay.takeAt(0)
             w = item.widget()
             if w is not None:
-                w.setParent(None)
-                w.deleteLater()
+                w.deleteLater()  # 不 setParent(None)，避免瞬间变成顶层窗口闪白框
             else:
                 sub = item.layout()
                 if sub is not None:
@@ -478,7 +478,9 @@ class ChangelogView(QWidget):
         for idx, ver in enumerate(versions):
             subtitle, items = _split_items(merged[ver])
             nation = _TIMELINE_NATIONS[idx % len(_TIMELINE_NATIONS)]
-            row = QWidget()
+            # 构造即绑定 parent：无 parent 的 QWidget 在 Windows 上会被当作
+            # 顶层窗口，主题刷新/重渲染时闪出带系统标题栏的空白小框（历史白框）。
+            row = QWidget(self)
             row_lay = QHBoxLayout(row)
             row_lay.setContentsMargins(0, 0, 0, 0)
             row_lay.setSpacing(6)

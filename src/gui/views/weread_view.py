@@ -1071,7 +1071,7 @@ class PreferenceCard(QFrame):
             item = self.tags_row.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
         for t in titles[:2]:
             tag = QLabel(f"◈ {t}")
@@ -1087,7 +1087,7 @@ class PreferenceCard(QFrame):
             item = self.cats_box.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
         for idx, (name, hours, weight) in enumerate(categories[:5], 1):
             self.cats_box.addWidget(
@@ -1181,7 +1181,7 @@ class NoteStatsCard(QFrame):
             item = self.rank_box.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
 
         maxv = max((int(n) for _, n in top), default=0) or 1
@@ -1257,7 +1257,7 @@ class CoverWallCard(QFrame):
             item = self.wall_box.takeAt(0)
             w = item.widget()
             if w:
-                w.setParent(None)
+                w.hide()  # 不 setParent(None)：那会变成无 parent 顶层窗口闪白框
                 w.deleteLater()
         for title, url in self._data[:12]:
             cell = QVBoxLayout()

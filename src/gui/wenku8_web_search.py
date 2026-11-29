@@ -16,7 +16,7 @@ import json
 from typing import List
 from urllib.parse import quote
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal, Qt
 
 from .wenku8_core.wenku8_auth import get_base_url, get_cookie
 from .wenku8_core.wenku8_match import matches as _matches, relevance as _relevance
@@ -92,9 +92,15 @@ class Wenku8WebSearch(QObject):
         self.base = (base or get_base_url()).rstrip("/")
         self._done = False
 
-        # 隐藏的浏览器窗口：必须有 QWebEngineView 才能正常执行 JS / Cookie 质询
+        # 隐藏的浏览器窗口：必须有 QWebEngineView 才能正常执行 JS / Cookie 质询。
+        # 健壮性：无 parent 的 QWebEngineView 是顶级窗口，某些 Qt/Windows 组合下
+        # setVisible(False) 前可能以系统标题栏闪一帧。这里显式声明为无框工具窗
+        # + 不上屏属性，双保险确保它永不出现在屏幕（与启动白框主因无关，主因是
+        # changelog/stats 动态卡片的孤立顶层控件）。
         self.view = QWebEngineView()
-        self.view.setWindowFlags(self.view.windowFlags())
+        self.view.setWindowFlags(
+            Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnBottomHint)
+        self.view.setAttribute(Qt.WA_DontShowOnScreen, True)
         self.view.resize(1, 1)
         self.view.setVisible(False)
         # 复用共享持久化 profile：官网登录与搜索在同一浏览器上下文，

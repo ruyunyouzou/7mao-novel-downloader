@@ -167,6 +167,12 @@ class MainWindow(QMainWindow):
         _icon_path = resource_path("main.ico")
         if os.path.isfile(_icon_path):
             self.setWindowIcon(QIcon(_icon_path))
+        # 启动主题预解析：在构建 UI 之前把 _dark_theme 定为最终值，避免
+        # _build_ui() 之后 set_theme_mode 检测到主题不一致，触发
+        # _on_theme_toggled → 第二次全量 QSS + 逐页 apply_colors
+        # （实测重复刷新约 2.3s，是启动慢的主因）。这里只定颜色状态，不改配置。
+        _startup_mode = str(self.store.settings_get("theme_mode", "dark") or "dark")
+        self._dark_theme = self._resolve_startup_dark(_startup_mode)
         self._apply_stylesheet()
 
         self._build_ui()
@@ -283,10 +289,36 @@ class MainWindow(QMainWindow):
         else:
             apply()
 
+    def _resolve_startup_dark(self, mode: str) -> bool:
+        """按主题模式解析启动时的最终深色状态。
+
+        供构造期提前设定 ``_dark_theme``，避免 ``_build_ui()`` 之后因主题不一致
+        触发 ``_on_theme_toggled`` 的二次全量刷新。逻辑与 ``set_theme_mode``
+        保持一致：light 用浅色，system 跟随系统，dynamic/dark/未知沿用深色。
+        """
+        if mode == "light":
+            return False
+        if mode == "system":
+            return self._system_theme_is_dark()
+        # dark / dynamic / 未知：深色（动态光效沿用深色底）
+        return True
+
     def _apply_theme_mode_on_startup(self) -> None:
         """按持久化的主题模式恢复启动主题。"""
         mode = str(self.store.settings_get("theme_mode", "dark") or "dark")
-        self.set_theme_mode(mode, persist=False)
+        # 构造期 _apply_stylesheet() 发生在 _build_ui() 之前，彼时 tabs、国徽、
+        # theme_status 等内联控件尚未创建；这里补一次精简同步（跳过各页
+        # apply_colors —— 它们已在自身构造中配色），避免自定义强调色残留。
+        self._sync_inline_accent(include_pages=False)
+        # 用轻量版主题切换跑完剩余的"事后修正"动作（导航栏/标题栏/卡片/
+        # 详情/背景色板等），但不重复全量 QSS；同时把卡片重绘同步执行，
+        # 避免首帧短暂闪深色。full=False 只跳过最贵的两次全量刷新。
+        self._on_theme_toggled(self._dark_theme, full=False)
+        self._refresh_cards_theme(self._dark_theme)
+        # 启动时窗口尚未显示，crossfade 动画看不到且徒增耗时；主题颜色已在
+        # 构造前预解析并应用，这里只跑 set_theme_mode 的副作用（system 监听、
+        # dynamic 背景挂载），无需动画。
+        self.set_theme_mode(mode, persist=False, animate=False)
 
     def _on_system_scheme_changed(self, scheme) -> None:
         """系统明暗色变化时，若当前为跟随系统模式则同步主题。"""
@@ -425,6 +457,9 @@ class MainWindow(QMainWindow):
 
         # 标题栏
         self.title_bar = TitleBar(self)
+        # 构建期即按最终主题初始化（原靠 _on_theme_toggled 事后修正，启动时延后
+        # 修正已被预解析优化跳过；这里直接按 _dark_theme 定色，浅色启动不残留深色）
+        self.title_bar.refresh_theme(self._dark_theme)
         self.title_bar.theme_toggled.connect(
             lambda dark: self.set_theme_mode("dark" if dark else "light"))
         self.title_bar.account_clicked.connect(self._open_account_dialog)
@@ -655,7 +690,10 @@ class MainWindow(QMainWindow):
         right = QWidget()
         self.detailPane = right
         right.setObjectName("detailPane")
-        right.setStyleSheet("QWidget#detailPane { border-left: 1px solid #2c2c2c; }")
+        # 边框色按最终主题初始化（原靠 _on_theme_toggled 事后修正，启动预解析
+        # 优化跳过了该修正，这里直接按 _dark_theme 定色）
+        _border = BORDER if self._dark_theme else "#e5e5e5"
+        right.setStyleSheet(f"QWidget#detailPane {{ border-left: 1px solid {_border}; }}")
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(14, 0, 0, 0)
         right_layout.setSpacing(6)
@@ -1440,8 +1478,14 @@ class MainWindow(QMainWindow):
         # 动态背景 widget 与静态 QSS 同步：只影响内容区底层，不碰任何控件
         self._sync_dynamic_background(provider)
 
-    def _sync_inline_accent(self) -> None:
-        """同步少数内联样式里的强调色（QSS 全局重染覆盖不到的控件）。"""
+    def _sync_inline_accent(self, *, include_pages: bool = True) -> None:
+        """同步少数内联样式里的强调色（QSS 全局重染覆盖不到的控件）。
+
+        Args:
+            include_pages: 是否连带刷新各功能页的 ``apply_colors``。构造期
+                各页已在自身初始化时配色、且 QSS 尚未最终应用，此时传 False
+                只同步内联控件，避免重复渲染（changelog 每页 _render 约 0.37s）。
+        """
         key = str(self.store.settings_get("accent_color", "purple") or "purple")
         color = accent_color(key)
         if hasattr(self, "tabs") and hasattr(self.tabs, "set_accent"):
@@ -1510,48 +1554,51 @@ class MainWindow(QMainWindow):
             self._refresh_search_tool_tab_icons()
         except Exception:  # noqa: BLE001
             pass
-        # 统计页折线图 / 卡片配色跟随主题色与深浅主题
-        if getattr(self, "stats_view", None) and hasattr(self.stats_view, "apply_colors"):
-            try:
-                self.stats_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # 使用说明书页跟随主题色与深浅主题
-        if getattr(self, "help_view", None) and hasattr(self.help_view, "apply_colors"):
-            try:
-                self.help_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # Calibre 页跟随主题色与深浅主题（BC 混合美化版）
-        if getattr(self, "calibre_view", None) and hasattr(self.calibre_view, "apply_colors"):
-            try:
-                self.calibre_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # 微信读书仪表盘跟随主题色与深浅主题
-        if getattr(self, "weread_view", None) and hasattr(self.weread_view, "apply_colors"):
-            try:
-                self.weread_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # 微信读书笔记页跟随主题色与深浅主题
-        if getattr(self, "notebook_view", None) and hasattr(self.notebook_view, "apply_colors"):
-            try:
-                self.notebook_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # 插件管理页跟随主题色与深浅主题（分组卡片墙）
-        if getattr(self, "plugins_view", None) and hasattr(self.plugins_view, "apply_colors"):
-            try:
-                self.plugins_view.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
-        # 插件注入的自定义页（如示例插件）跟随主题色与深浅主题
-        for plugin_page in getattr(self, "_plugin_theme_widgets", []):
-            try:
-                plugin_page.apply_colors()
-            except Exception:  # noqa: BLE001
-                pass
+        # 各功能页配色：构造期（include_pages=False）各页已在自身初始化时完成，
+        # 这里跳过可避免 changelog 等多页重复 _render（启动慢的主因之一）。
+        if include_pages:
+            # 统计页折线图 / 卡片配色跟随主题色与深浅主题
+            if getattr(self, "stats_view", None) and hasattr(self.stats_view, "apply_colors"):
+                try:
+                    self.stats_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # 使用说明书页跟随主题色与深浅主题
+            if getattr(self, "help_view", None) and hasattr(self.help_view, "apply_colors"):
+                try:
+                    self.help_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # Calibre 页跟随主题色与深浅主题（BC 混合美化版）
+            if getattr(self, "calibre_view", None) and hasattr(self.calibre_view, "apply_colors"):
+                try:
+                    self.calibre_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # 微信读书仪表盘跟随主题色与深浅主题
+            if getattr(self, "weread_view", None) and hasattr(self.weread_view, "apply_colors"):
+                try:
+                    self.weread_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # 微信读书笔记页跟随主题色与深浅主题
+            if getattr(self, "notebook_view", None) and hasattr(self.notebook_view, "apply_colors"):
+                try:
+                    self.notebook_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # 插件管理页跟随主题色与深浅主题（分组卡片墙）
+            if getattr(self, "plugins_view", None) and hasattr(self.plugins_view, "apply_colors"):
+                try:
+                    self.plugins_view.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
+            # 插件注入的自定义页（如示例插件）跟随主题色与深浅主题
+            for plugin_page in getattr(self, "_plugin_theme_widgets", []):
+                try:
+                    plugin_page.apply_colors()
+                except Exception:  # noqa: BLE001
+                    pass
         # 分部件配色：导航栏文字/图标/背景三色独立覆盖
         from .style import COLOR_NAV_TEXT, COLOR_NAV_ICON, COLOR_NAV_BG
         nv_text = str(self.store.settings_get(COLOR_NAV_TEXT, "") or "")
@@ -1687,10 +1734,18 @@ class MainWindow(QMainWindow):
             selected = (sw.key == "__default__" and not current) or (sw.key == current)
             sw.set_selected(selected)
 
-    def _on_theme_toggled(self, dark: bool) -> None:
+    def _on_theme_toggled(self, dark: bool, *, full: bool = True) -> None:
+        """把界面切到指定深浅主题。
+
+        Args:
+            full: 为 True 时执行完整切换（含全量 QSS 重应用与各页配色）。
+                构造期预解析主题时传 False：QSS 已在 build_ui 前应用、各页也已
+                在自身初始化时配色，只需跑剩下的轻量动作，避免重复全量刷新。
+        """
         self._dark_theme = dark
-        # 用统一合成入口，保证切主题后背景样式仍然保留
-        self._apply_stylesheet()
+        if full:
+            # 用统一合成入口，保证切主题后背景样式仍然保留
+            self._apply_stylesheet()
         self._refresh_bg_swatches()
         # 阅读页纸张"跟随界面"时即时重算（需在 theme_mode 已写入后）
         if getattr(self, "reader_view", None) is not None and \
@@ -1721,9 +1776,10 @@ class MainWindow(QMainWindow):
         # 详情只用缓存数据重上色，绝不再发网络请求（原 _load_detail 会触发
         # 详情接口 + get_catalog 两次往返，是切主题卡顿两秒的主因）。
         self._recolor_detail()
-        # refresh_theme 会重置导航指示条颜色，末尾再同步一次分部件配色
-        self._sync_inline_accent()
-        self.log(f"已切换到{'深色' if dark else '浅色'}主题")
+        if full:
+            # refresh_theme 会重置导航指示条颜色，末尾再同步一次分部件配色
+            self._sync_inline_accent()
+            self.log(f"已切换到{'深色' if dark else '浅色'}主题")
 
     def _refresh_cards_theme(self, dark: bool) -> None:
         """延迟刷新所有卡片的内联主题态（切主题时从主线程挪出，避免卡顿）。"""
@@ -2163,7 +2219,10 @@ class MainWindow(QMainWindow):
                 old = self.extras_host
                 new_host = build_extras(self)
                 parent_layout.insertWidget(idx, new_host)
-                old.setParent(None)
+                # 先移出布局再隐藏删除：不用 setParent(None)（会变顶层窗口闪白框），
+                # removeWidget 释放布局占位、hide 防闪、deleteLater 清理。
+                parent_layout.removeWidget(old)
+                old.hide()
                 old.deleteLater()
                 self.extras_host = new_host
             except Exception:  # noqa: BLE001
@@ -2177,7 +2236,9 @@ class MainWindow(QMainWindow):
                 old = self.more_host
                 new_host = build_settings_more(self)
                 parent_layout.insertWidget(idx, new_host)
-                old.setParent(None)
+                # 同 extras_host：移出布局 + 隐藏 + 延迟删除，避免闪白框。
+                parent_layout.removeWidget(old)
+                old.hide()
                 old.deleteLater()
                 self.more_host = new_host
             except Exception:  # noqa: BLE001
