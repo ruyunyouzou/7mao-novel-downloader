@@ -273,8 +273,11 @@ class DownloadWorker(QThread):
                 if result is not None and getattr(result, "success", False):
                     break
                 # 失败且还有重试次数：短暂退避后重试
+                # 注意：这里绝不能再 `import time`。模块顶层已 import time，
+                # 若在此函数内重复 import，time 会变成 run() 的局部变量，
+                # 而嵌套的 progress_cb 在它赋值前就引用 time.monotonic()，
+                # 触发 NameError: cannot access free variable 'time'（v6.0.1 实测）。
                 if attempt < retry:
-                    import time
                     time.sleep(min(2 * (attempt + 1), 5))
                     progress_cb(0)
             if result is None:

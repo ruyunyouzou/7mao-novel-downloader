@@ -10,7 +10,7 @@ import os
 from typing import Any, Dict
 
 from PySide6.QtGui import QColor, QPixmap, QImage
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal, QStandardPaths
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QSpinBox, QCheckBox, QLineEdit, QColorDialog, QGroupBox,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from .qimao_core import (render_filename, font_combo_items,
                          CHAPTER_TITLE_COLOR, VOLUME_TITLE_COLOR,
-                         TITLE_COLOR_PRESETS)
+                         TITLE_COLOR_PRESETS, sanitize_filename)
 from .nation_theme import color_swatch_icon
 from .i18n import tr
 
@@ -488,6 +488,13 @@ class DownloadDialog(QDialog):
             enhance_btn.setToolTip(tr("dlg.hd_enhance_tip"))
             enhance_btn.clicked.connect(self._hd_enhance_current)
             g_lay.addWidget(enhance_btn)
+
+            # ---- 单独下载封面到本地图片文件（与 EPUB 封面无关）----
+            save_btn = QPushButton(tr("dlg.hd_save"))
+            save_btn.setObjectName("hdSaveBtn")
+            save_btn.setToolTip(tr("dlg.hd_save_tip"))
+            save_btn.clicked.connect(self._hd_save_cover)
+            g_lay.addWidget(save_btn)
 
             # ---- 次要方式：折叠在「更多方式」里，弱化以保持主次分明 ----
             more_toggle = QPushButton(tr("dlg.hd_more"))
@@ -1152,6 +1159,50 @@ class DownloadDialog(QDialog):
             self.hd_progress.setText("0%")
         worker = _BookCoverEnhanceWorker(self.book, self.hd_source_path)
         self._hd_start_worker(worker)
+
+    def _hd_save_cover(self) -> None:
+        """把本书封面**原图**另存为本地图片文件（未经 AI 清晰化）。
+
+        只取原始封面：头图线程缓存的原图 > 现场取一次原图。
+        刻意不使用 hd_cover_path（那是 AI 清晰化结果），也不改动下载用
+        的封面路径——这是独立于「清晰化」和「EPUB 封面」的纯保存功能。
+        """
+        import shutil
+
+        from . import cover_hd as _chd
+
+        src = self.hd_source_path
+        if not (src and os.path.isfile(src)):
+            # 头图线程还没回来：现场取一次本书原图（失败则提示，不报错）
+            data = _chd.book_cover_bytes(self.book)
+            src = _chd.save_bytes_as_cover(
+                data, f"book_{self.book.get('id', '')}")
+        if not (src and os.path.isfile(src)):
+            QMessageBox.information(
+                self, tr("common.tip"), tr("dlg.hd_save_no_cover"))
+            return
+
+        ext = os.path.splitext(src)[1].lower() or ".jpg"
+        if ext not in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
+            ext = ".jpg"
+        title = sanitize_filename(str(self.book.get("title", "") or "cover"))[:48] \
+            or "cover"
+        default_name = f"{title}_封面原图{ext}"
+        default_dir = QStandardPaths.writableLocation(
+            QStandardPaths.DownloadLocation) or os.path.expanduser("~")
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("dlg.hd_save_title"),
+            os.path.join(default_dir, default_name),
+            "图片文件 (*.jpg *.jpeg *.png *.webp *.bmp);;所有文件 (*.*)")
+        if not path:
+            return
+        try:
+            shutil.copyfile(src, path)
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(
+                    tr("dlg.hd_save_ok", path=os.path.basename(path)))
+        except Exception:  # noqa: BLE001
+            QMessageBox.warning(self, tr("common.tip"), tr("dlg.hd_save_fail"))
 
     def _hd_start_worker(self, worker) -> None:
         # 上一个线程对象由全局集合持有直到自然结束，这里只断开 UI 回连。
