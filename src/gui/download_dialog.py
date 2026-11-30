@@ -247,8 +247,9 @@ class _UserCoverEnhanceWorker(QThread):
                 self.done.emit(src, "清晰化失败，已使用原图（需 Windows + Vulkan）")
         except Exception:  # noqa: BLE001
             self.done.emit(self.src_path, "处理失败，已使用原图")
-        finally:
-            self.progress.emit(100)
+        # 注意：所有分支都已发 done，不再补发 progress(100)。
+        # 否则番茄把进度与完成文案写在同一个标签时，100% 会把「已完成」
+        # 覆盖成「正在清晰化 100%」，界面永远停在进行中。
 
 
 class _BookCoverFetchEnhanceWorker(QThread):
@@ -293,8 +294,8 @@ class _BookCoverFetchEnhanceWorker(QThread):
                 self.done.emit(src, "清晰化失败，已使用本书原封面")
         except Exception:  # noqa: BLE001
             self.done.emit("", "处理失败，已使用默认封面")
-        finally:
-            self.progress.emit(100)
+        # 同 _UserCoverEnhanceWorker：不在 finally 补发 progress(100)，
+        # 避免七猫状态标签被「正在清晰化 100%」覆盖掉完成文案。
 
 
 def _release_catalog_worker(worker: "_Wenku8CatalogWorker") -> None:
@@ -1476,10 +1477,24 @@ class DownloadDialog(QDialog):
                     except (RuntimeError, TypeError):  # noqa: BLE001
                         pass
         self._fanqie_hd_worker = worker
+        # 进度与完成文案共用同一个状态标签：worker 在 done 之后还会在 finally
+        # 补发一次 progress(100)，若照单全收会把刚写好的「已完成」覆盖成
+        # 「正在清晰化 100%」，永远停在进行中。这里加完成标志位 + 忽略 100%，
+        # 保证 done 之后的进度信号不再改写结果文案。
+        state = {"done": False}
+
+        def _on_progress(p: int) -> None:
+            if state["done"] or p >= 100:
+                return
+            self._fanqie_set_status(f"{tr('dlg.hd_enhancing')} {p}%")
+
+        def _on_done(path: str, message: str) -> None:
+            state["done"] = True
+            self._on_fanqie_hd_done(path, message)
+
         worker.status.connect(lambda s: self._fanqie_set_status(s))
-        worker.progress.connect(
-            lambda p: self._fanqie_set_status(f"{tr('dlg.hd_enhancing')} {p}%"))
-        worker.done.connect(self._on_fanqie_hd_done)
+        worker.progress.connect(_on_progress)
+        worker.done.connect(_on_done)
         worker.start()
 
     def _on_fanqie_hd_done(self, path: str, message: str) -> None:
@@ -1539,10 +1554,22 @@ class DownloadDialog(QDialog):
                     except (RuntimeError, TypeError):  # noqa: BLE001
                         pass
         self._qimao_hd_worker = worker
+        # 同番茄：进度与完成文案共用状态标签，done 之后 worker 还会补发
+        # progress(100)。加完成标志位 + 忽略 100%，避免结果被改回「正在清晰化」。
+        state = {"done": False}
+
+        def _on_progress(p: int) -> None:
+            if state["done"] or p >= 100:
+                return
+            self._qimao_set_status(tr("dlg.hd_enhancing"), f"{p}%")
+
+        def _on_done(path: str, message: str) -> None:
+            state["done"] = True
+            self._on_qimao_hd_done(path, message)
+
         worker.status.connect(lambda s: self._qimao_set_status(s))
-        worker.progress.connect(
-            lambda p: self._qimao_set_status(tr("dlg.hd_enhancing"), f"{p}%"))
-        worker.done.connect(self._on_qimao_hd_done)
+        worker.progress.connect(_on_progress)
+        worker.done.connect(_on_done)
         worker.start()
 
     def _on_qimao_hd_done(self, path: str, message: str) -> None:

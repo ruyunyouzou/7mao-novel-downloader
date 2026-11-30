@@ -268,3 +268,88 @@ def test_qimao_search_and_detail_carry_source(monkeypatch):
     monkeypatch.setattr(api.requests, "get", lambda *a, **k: _Resp(detail_data))
     info = api.get_book_info("888")
     assert info.get("source") == "qimao"
+
+
+def test_fanqie_done_not_overwritten_by_progress100(qapp, tmp_path, monkeypatch):
+    """番茄：done 之后再发 progress(100) 不能把「已完成」改回「正在…100%」。"""
+    from PySide6.QtCore import QThread, Signal
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+
+    cover = _write(tmp_path, "fanqie_cover.jpg")
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+
+    class _FakeWorker(QThread):
+        done = Signal(str, str)
+        progress = Signal(int)
+        status = Signal(str)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+        def run(self):
+            # 模拟真实顺序：进度推进 -> 完成 -> finally 补发 100%
+            self.progress.emit(50)
+            self.status.emit("正在 AI 清晰化导入的图片…")
+            self.done.emit(cover, "已清晰化，将用作本次封面")
+            self.progress.emit(100)
+
+    monkeypatch.setattr(dd, "_UserCoverEnhanceWorker", _FakeWorker)
+    book = {"source": "fanqie", "id": "777777", "title": "测试番茄书"}
+    dlg = dd.DownloadDialog(book)
+    try:
+        dlg.official_cover_path = cover
+        dlg._fanqie_upscale_imported()
+        worker = dlg._fanqie_hd_worker
+        worker.wait(2000)
+        qapp.processEvents()
+        text = dlg.fanqie_hd_status.text()
+        assert "100%" not in text, f"完成文案被 100% 进度覆盖: {text}"
+        assert "已清晰化" in text, f"未显示完成文案: {text}"
+    finally:
+        dlg.close()
+
+
+def test_qimao_done_not_overwritten_by_progress100(qapp, tmp_path, monkeypatch):
+    """七猫：done 之后再发 progress(100) 不能把「已完成」改回「正在…」。"""
+    from PySide6.QtCore import QThread, Signal
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+
+    cover = _write(tmp_path, "qimao_cover.jpg")
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    monkeypatch.setattr(chd, "book_cover_bytes", lambda b: _img_bytes())
+    monkeypatch.setattr(chd, "save_bytes_as_cover", lambda d, h="": cover)
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: False)
+    monkeypatch.setattr(chd, "upscale", lambda p, out_path="", **kw: cover)
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+
+    class _FakeWorker(QThread):
+        done = Signal(str, str)
+        progress = Signal(int)
+        status = Signal(str)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+        def run(self):
+            self.progress.emit(60)
+            self.done.emit(cover, "本书封面已清晰化，将用作本次 EPUB 封面")
+            self.progress.emit(100)
+
+    monkeypatch.setattr(dd, "_BookCoverFetchEnhanceWorker", _FakeWorker)
+    book = {"source": "qimao", "id": "888", "title": "测试七猫书"}
+    dlg = dd.DownloadDialog(book)
+    try:
+        dlg._qimao_hd_enhance_book()
+        worker = dlg._qimao_hd_worker
+        worker.wait(2000)
+        qapp.processEvents()
+        text = dlg.qimao_hd_status.text()
+        assert "100%" not in text, f"完成文案被 100% 进度覆盖: {text}"
+        assert "已清晰化" in text, f"未显示完成文案: {text}"
+    finally:
+        dlg.close()
