@@ -1086,7 +1086,7 @@ class MainWindow(QMainWindow):
         self.epub_colorize_check.stateChanged.connect(self._on_epub_colorize_changed)
         l_epub.addWidget(self.epub_colorize_check)
 
-        # ---- 智能选题预设（章首题图40张含7神明，章末尾图100张） ----
+        # ---- 智能选题预设（章首题图25张含7神明，章末尾图35张） ----
         self.epub_smart_art_check = QCheckBox(tr("set.epub_smart_art"))
         self.epub_smart_art_check.setChecked(bool(self.store.settings_get("epub_smart_art", True)))
         self.epub_smart_art_check.setToolTip(tr("set.epub_smart_art_tip"))
