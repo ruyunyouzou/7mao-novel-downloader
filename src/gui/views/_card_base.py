@@ -80,6 +80,11 @@ class _CardBase(QFrame):
         self.view = view
         self.item_id = item_id
         self.nations = dict(DEFAULT_NATIONS)
+        # 高频刷新签名缓存：队列/历史卡片在下载期间每秒被刷新数十次，
+        # 状态胶囊的 setStyleSheet×3 与选中态的 unpolish/polish 都是样式重算，
+        # 无变化时不重做可显著降低多任务并发时的累积开销（纯展示优化，零功能变化）。
+        self._status_sig = None
+        self._selected_sig = None
         self.setObjectName(self.CARD_OBJECT)
         self.setCursor(Qt.PointingHandCursor)
         self._build_base()
@@ -232,7 +237,15 @@ class _CardBase(QFrame):
 
     def _apply_status(self, text: str, dot_color: str, text_color: str,
                       nation: str | None = None) -> None:
-        """统一设置状态徽章：国徽 + 彩色圆点 + 文字 + 胶囊底色。"""
+        """统一设置状态徽章：国徽 + 彩色圆点 + 文字 + 胶囊底色。
+
+        仅当展示内容真正变化时才重设样式——高频进度刷新中状态几乎不变，
+        跳过 setStyleSheet/polish 可避免无谓的样式重算。
+        """
+        sig = (text, dot_color, text_color, nation)
+        if sig == self._status_sig:
+            return
+        self._status_sig = sig
         if nation:
             self.status_icon.setPixmap(nation_pixmap(nation, ACCENT, self.ICON_SIZE))
         self.status_dot.setStyleSheet(f"color: {dot_color};")
@@ -247,6 +260,9 @@ class _CardBase(QFrame):
             f"border-radius: 10px; }}")
 
     def set_selected(self, selected: bool) -> None:
+        if self._selected_sig == selected:
+            return
+        self._selected_sig = selected
         self.setProperty("selected", "true" if selected else "false")
         self.style().unpolish(self)
         self.style().polish(self)

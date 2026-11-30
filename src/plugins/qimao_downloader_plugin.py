@@ -69,6 +69,21 @@ class QimaoRealDownloader(DownloaderBase):
         if smart_art is None:
             smart_art = bool(store.settings_get("epub_smart_art", True))
         try:
+            # 封面清晰化（下载对话框「封面清晰化」分组）：用户点了一键清晰化
+            # 后，本次下载用超分后的封面。读不到文件则留空，build_txt 照旧走
+            # 默认封面，绝不因为封面问题影响下载。
+            _hd_cover = b""
+            _hd_path = str(kwargs.get("hd_cover_path", "") or "").strip()
+            if _hd_path:
+                try:
+                    import os as _os
+                    if _os.path.isfile(_hd_path):
+                        with open(_hd_path, "rb") as _f:
+                            _raw = _f.read()
+                        if _raw.startswith(b"\xff\xd8\xff") or _raw.startswith(b"\x89PNG"):
+                            _hd_cover = _raw
+                except Exception:  # noqa: BLE001 - 封面失败不影响下载
+                    _hd_cover = b""
             result = build_txt(
                 book_id=book_id,
                 save_path=save_path,
@@ -92,6 +107,7 @@ class QimaoRealDownloader(DownloaderBase):
                 tail_mode=str(tail_mode),
                 tail_fixed=str(tail_fixed),
                 smart_art=bool(smart_art),
+                cover_bytes=_hd_cover,
             )
         except DownloadCancelled:
             raise  # 取消必须冒泡，否则队列会误判为失败

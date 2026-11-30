@@ -20,7 +20,7 @@ from PySide6.QtCore import Qt, Signal, QTimer, QSize, QSettings, QPropertyAnimat
 from PySide6.QtGui import QColor, QIcon, QPixmap, QPalette, QBrush
 from PySide6.QtWidgets import (
     QWidget, QHBoxLayout, QVBoxLayout, QLabel, QPushButton, QStackedWidget,
-    QFrame, QStackedLayout, QSizePolicy, QAbstractScrollArea,
+    QFrame, QStackedLayout, QSizePolicy, QAbstractScrollArea, QScrollArea,
 )
 
 from .style import BG_TOP, BORDER, TEXT, ACCENT, nav_font_family
@@ -299,6 +299,11 @@ class NavGroupHeader(QFrame):
         self._icon_path = icon_path
         self.setFixedHeight(38)
         self.setCursor(Qt.PointingHandCursor)
+        # 标题行本身不画底/边框：浅色全局 QSS 的裸 `QFrame {}` 卡片规则会把它
+        # 变成一张白卡片，和深色主题下的观感（透明行）对不上。
+        self.setObjectName("navGroupHeader")
+        self.setStyleSheet(
+            "QFrame#navGroupHeader { background: transparent; border: none; }")
         root = QHBoxLayout(self)
         root.setContentsMargins(6, 0, 10, 0)
         root.setSpacing(6)
@@ -325,9 +330,14 @@ class NavGroupHeader(QFrame):
 
     def _apply_style(self) -> None:
         color = self._icon_color()
+        # 显式写 border:none / 透明底：全局浅色 QSS 里有一条裸 `QFrame {}` 卡片规则，
+        # 会顺带命中 QLabel（QLabel 是 QFrame 子类），给图标/文字/箭头各套一个圆角边框。
         self.label.setStyleSheet(
-            f"color: {color}; font-size: 14px; font-weight: bold;")
-        self.arrow.setStyleSheet(f"color: {color}; font-size: 12px;")
+            f"color: {color}; font-size: 14px; font-weight: bold;"
+            f"background: transparent; border: none;")
+        self.arrow.setStyleSheet(
+            f"color: {color}; font-size: 12px; background: transparent; border: none;")
+        self.icon_label.setStyleSheet("background: transparent; border: none;")
         # 国徽图标跟随分组文字色染色
         if self._icon_path and os.path.isfile(self._icon_path):
             self.icon_label.setPixmap(_tinted_icon(self._icon_path, color, 26).pixmap(26, 26))
@@ -419,12 +429,16 @@ class SideNavWidget(QWidget):
         saved_w = max(SIDEBAR_MIN_WIDTH, min(SIDEBAR_MAX_WIDTH, saved_w))
 
         self.side = QFrame()
+        # 用 objectName 限定样式作用域：裸 `QFrame {}` 会连带命中所有 QFrame 子类
+        # （QLabel 就是 QFrame 子类），给应用名、分组标题的图标/文字/箭头、底部
+        # 版本号各画一条 1px 右边框——截图里分组标题行那三条莫名其妙的竖线就是它。
+        self.side.setObjectName("sideNavRoot")
         self.side.setFixedWidth(saved_w)
         self.side.setStyleSheet(f"""
-            QFrame {{ background-color: {BG_TOP}; border-right: 1px solid {BORDER}; }}
+            QFrame#sideNavRoot {{ background-color: {BG_TOP}; border-right: 1px solid {BORDER}; }}
         """)
         side_layout = QVBoxLayout(self.side)
-        side_layout.setContentsMargins(12, 16, 12, 12)
+        side_layout.setContentsMargins(12, 14, 12, 12)
         side_layout.setSpacing(4)
 
         # 顶部 logo + 应用名
@@ -444,12 +458,14 @@ class SideNavWidget(QWidget):
             pixmap = QPixmap(logo_path).scaled(
                 34, 34, Qt.KeepAspectRatio, Qt.SmoothTransformation)
             self.logo.setPixmap(pixmap)
+            # 同上：挡掉全局裸 QFrame 卡片规则带来的圆角边框
+            self.logo.setStyleSheet("background: transparent; border: none;")
         else:
             # 资源缺失时降级为原来的文字方块，不影响使用
             self.logo.setText("猫")
             self.logo.setStyleSheet(f"""
                 background-color: {ACCENT}; color: #1a1a1a;
-                border-radius: 10px; font-size: 17px; font-weight: bold;
+                border: none; border-radius: 10px; font-size: 17px; font-weight: bold;
             """)
         brand_layout.addWidget(self.logo)
 
@@ -457,25 +473,42 @@ class SideNavWidget(QWidget):
         # 马善政无原生粗体字重，合成加粗（bold）会把毛笔笔锋糊成一团；
         # 用大一号的 normal 字重替代，字号 18px，笔锋更清楚。
         self.app_name_label.setStyleSheet(
-            f"color: {TEXT}; font-family: {nav_font_family()}; font-size: 18px; font-weight: normal;")
+            f"color: {TEXT}; font-family: {nav_font_family()}; font-size: 18px;"
+            f" font-weight: normal; background: transparent; border: none;")
         brand_layout.addWidget(self.app_name_label)
         brand_layout.addStretch()
         side_layout.addWidget(brand)
 
         # 分隔
         sep = QWidget()
-        sep.setFixedHeight(14)
+        sep.setFixedHeight(10)
         side_layout.addWidget(sep)
 
-        # 导航按钮容器
-        self.nav_layout = QVBoxLayout()
+        # 导航按钮容器：放进滚动区。窗口不够高时让导航可滚动，
+        # 而不是把导航项压扁——压扁会让相邻项的半透明底色互相重叠，
+        # 条目之间出现一条比条目本身更亮的横带（截图里的“分隔线”）。
+        self.nav_container = QWidget()
+        self.nav_container.setObjectName("sideNavList")
+        self.nav_container.setStyleSheet("QWidget#sideNavList { background: transparent; }")
+        self.nav_layout = QVBoxLayout(self.nav_container)
+        self.nav_layout.setContentsMargins(0, 0, 0, 0)
         self.nav_layout.setSpacing(4)
-        side_layout.addLayout(self.nav_layout)
-        side_layout.addStretch()
+        self._nav_scroll = QScrollArea()
+        self._nav_scroll.setObjectName("sideNavScroll")
+        self._nav_scroll.setWidgetResizable(True)
+        self._nav_scroll.setFrameShape(QFrame.NoFrame)
+        self._nav_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._nav_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self._nav_scroll.viewport().setAutoFillBackground(False)
+        self._nav_scroll.setWidget(self.nav_container)
+        self._apply_nav_scroll_style()
+        side_layout.addWidget(self._nav_scroll, 1)
 
         # 可滑动的选中指示条：替代按钮上静态的 border-left 竖条。
         # 外观（3px 淡紫竖线）完全一致，仅位置切换时带缓动滑动。
-        self._indicator = QFrame(self.side)
+        # 父级必须是导航容器（而不是 side）：按钮的 geometry 是相对容器的，
+        # 竖条只有和按钮同坐标系才能在滚动时一起走。
+        self._indicator = QFrame(self.nav_container)
         self._indicator.setFixedWidth(3)
         self._indicator.setFixedHeight(52)
         self._indicator.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -485,7 +518,9 @@ class SideNavWidget(QWidget):
 
         # 底部小字
         self.footer = QLabel(f"{VERSION_LABEL} · GPL")
-        self.footer.setStyleSheet("color: #6e6e6e; font-size: 11px; padding-left: 8px;")
+        self.footer.setStyleSheet(
+            "color: #6e6e6e; font-size: 11px; padding-left: 8px;"
+            " background: transparent; border: none;")
         side_layout.addWidget(self.footer)
 
         root.addWidget(self.side)
@@ -611,13 +646,16 @@ class SideNavWidget(QWidget):
             b = self._buttons[i]
             if b.has_group():
                 b.toggle_group()
-                QTimer.singleShot(0, self._relayout_indicator)
+                QTimer.singleShot(0, self._on_group_toggled)
         btn.clicked.connect(_on_click)
         self._buttons.append(btn)
         self.nav_layout.addWidget(btn)
         self._stack.addWidget(widget)
         if index == 0:
             btn.set_active(True)
+        # 未调用 arrange() 时也要保证最小高度正确，滚动区才知道该不该出滚动条
+        if hasattr(self, "nav_container"):
+            self._sync_nav_min_height()
         return index
 
     # ------------------------------------------------------------------ 分层导航
@@ -666,9 +704,11 @@ class SideNavWidget(QWidget):
             elif kind == "section":
                 text, kids = entry[1], entry[2]
                 icon_path = entry[3] if len(entry) > 3 else ""
-                header = NavGroupHeader(text, icon_path, self.side)
-                header._after_toggle = self._relayout_indicator
-                header.setFixedWidth(self.side.width() - 24)
+                header = NavGroupHeader(text, icon_path, self.nav_container)
+                header._after_toggle = self._on_group_toggled
+                # 宽度交给布局拉伸：写死成「当前侧栏宽度 - 24」的话，
+                # 用户拖动右缘加宽侧栏后标题行不会跟着变宽，箭头会停在半路。
+                header.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
                 header.set_accent(getattr(self, "_accent_color", ACCENT))
                 header.refresh_theme(getattr(self, "_dark_theme", True))
                 if hasattr(self, "_nav_text_color"):
@@ -683,8 +723,67 @@ class SideNavWidget(QWidget):
                         self.nav_layout.addWidget(child)
                         child_indices.add(ci)
 
-        # 3) 布局重算后重新定位指示条；若当前选中项被折叠则隐藏
+        # 3) 末尾留白：内容不足一屏时导航项贴顶，多余空间留白
+        self.nav_layout.addStretch(1)
+
+        # 4) 按内容固定导航列表最小高度：窗口再矮也只是出现滚动条，
+        #    不会把导航项压扁（压扁会让相邻项底色重叠成亮带）
+        self._sync_nav_min_height()
+
+        # 5) 布局重算后重新定位指示条；若当前选中项被折叠则隐藏
         QTimer.singleShot(0, self._relayout_indicator)
+
+    def _sync_nav_min_height(self) -> None:
+        """按导航项实际高度算出列表最小高度，交给滚动区决定是否滚动。
+
+        导航项是定高（52/38）的，一旦容器被压到更矮，Qt 会把它们叠在一起，
+        半透明底色叠两层就会在接缝处发亮。给出精确最小高度后，
+        QScrollArea 只会出滚动条，不会再压缩。
+        """
+        total = 0
+        count = 0
+        for i in range(self.nav_layout.count()):
+            w = self.nav_layout.itemAt(i).widget()
+            if w is None or w.isHidden():
+                # 折叠分组里的项不占高度（isHidden 只看显式隐藏，父窗口未显示时也准确）
+                continue
+            total += max(w.sizeHint().height(), w.minimumHeight())
+            count += 1
+        if count > 1:
+            total += self.nav_layout.spacing() * (count - 1)
+        if total > 0:
+            self.nav_container.setMinimumHeight(total)
+
+    def _apply_nav_scroll_style(self) -> None:
+        """导航滚动条：透明轨道 + 6px 圆角滑块，深浅主题各一套配色。
+
+        作用域限定在 #sideNavScroll，避免影响页面里其它滚动条。
+        """
+        if not hasattr(self, "_nav_scroll"):
+            return
+        dark = bool(getattr(self, "_dark_theme", True))
+        handle = "#4a4a4a" if dark else "#c8c8c8"
+        hover = "#5f5f5f" if dark else "#a9a9a9"
+        self._nav_scroll.setStyleSheet(f"""
+            QScrollArea#sideNavScroll {{ background: transparent; border: none; }}
+            QScrollArea#sideNavScroll QScrollBar:vertical {{
+                background: transparent; width: 6px; margin: 0px; border: none;
+            }}
+            QScrollArea#sideNavScroll QScrollBar::handle:vertical {{
+                background: {handle}; border-radius: 3px; min-height: 30px;
+            }}
+            QScrollArea#sideNavScroll QScrollBar::handle:vertical:hover {{
+                background: {hover};
+            }}
+            QScrollArea#sideNavScroll QScrollBar::add-line:vertical,
+            QScrollArea#sideNavScroll QScrollBar::sub-line:vertical {{
+                height: 0px; width: 0px; border: none; background: transparent;
+            }}
+            QScrollArea#sideNavScroll QScrollBar::add-page:vertical,
+            QScrollArea#sideNavScroll QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+        """)
 
     def _stop_indicator_anim(self) -> None:
         """停止正在运行的指示条动画并清除引用。
@@ -700,13 +799,18 @@ class SideNavWidget(QWidget):
         self._indicator_anim = None
 
     def _indicator_pos_for(self, index: int):
-        """返回给定导航项左侧竖条应处的 (x, y)（side 坐标系）。"""
+        """返回给定导航项左侧竖条应处的 (x, y)（导航容器坐标系，与按钮 geometry 一致）。"""
         if not (0 <= index < len(self._buttons)):
             return None
         btn = self._buttons[index]
         g = btn.geometry()
         y = g.y() + (g.height() - self._indicator.height()) // 2
         return g.x(), y
+
+    def _on_group_toggled(self) -> None:
+        """分组折叠/展开后：重算列表最小高度（折叠后不该再留滚动条）并归位指示条。"""
+        self._sync_nav_min_height()
+        self._relayout_indicator()
 
     def _relayout_indicator(self) -> None:
         idx = self.currentIndex()
@@ -793,6 +897,10 @@ class SideNavWidget(QWidget):
             for i, btn in enumerate(self._buttons):
                 btn.set_active(i == index)
             self._place_indicator(index, animate=(prev != index))
+            # 导航可滚动：切到被滚出视野的项时，把它滚回可见范围，
+            # 否则左侧看不到任何「当前在哪」的线索。
+            if prev != index:
+                self._ensure_nav_visible(index)
             # 页面切换淡入动效（动效关闭时 fade_in_page 为 no-op）
             if prev != index:
                 motion.clear_page_effect(old_widget)
@@ -806,6 +914,18 @@ class SideNavWidget(QWidget):
     def _reapply_content_transparent(self) -> None:
         """页面切换后只对当前页重新应用透明化（供 QTimer 调用）。"""
         self._set_content_transparent(True, only_current=True)
+
+    def _ensure_nav_visible(self, index: int) -> None:
+        """把第 index 个导航项滚到可见范围（已可见时 QScrollArea 自身不动）。"""
+        if not (0 <= index < len(self._buttons)):
+            return
+        scroll = getattr(self, "_nav_scroll", None)
+        if scroll is None:
+            return
+        try:
+            scroll.ensureWidgetVisible(self._buttons[index], 0, 8)
+        except (AttributeError, RuntimeError):
+            pass
 
     def _place_indicator_idle(self) -> None:
         """首帧空闲时定位指示条（bound method，作为 QTimer context 安全）。"""
@@ -906,15 +1026,26 @@ class SideNavWidget(QWidget):
             self._indicator.setStyleSheet(
                 f"background-color: {accent}; border-radius: 2px; border: none;")
         if dark:
-            self.side.setStyleSheet(f"QFrame {{ background-color: {BG_TOP}; border-right: 1px solid {BORDER}; }}")
+            self.side.setStyleSheet(
+                f"QFrame#sideNavRoot {{ background-color: {BG_TOP}; "
+                f"border-right: 1px solid {BORDER}; }}")
             self.app_name_label.setStyleSheet(
-                f"color: {TEXT}; font-family: {nav_font_family()}; font-size: 18px; font-weight: normal;")
-            self.footer.setStyleSheet("color: #6e6e6e; font-size: 11px; padding-left: 8px;")
+                f"color: {TEXT}; font-family: {nav_font_family()}; font-size: 18px;"
+                f" font-weight: normal; background: transparent; border: none;")
+            self.footer.setStyleSheet(
+                "color: #6e6e6e; font-size: 11px; padding-left: 8px;"
+                " background: transparent; border: none;")
         else:
-            self.side.setStyleSheet("QFrame { background-color: #fff; border-right: 1px solid #e0e0e0; }")
+            self.side.setStyleSheet(
+                "QFrame#sideNavRoot { background-color: #fff; border-right: 1px solid #e0e0e0; }")
             self.app_name_label.setStyleSheet(
-                f"color: #2a2a2a; font-family: {nav_font_family()}; font-size: 18px; font-weight: normal;")
-            self.footer.setStyleSheet("color: #999; font-size: 11px; padding-left: 8px;")
+                f"color: #2a2a2a; font-family: {nav_font_family()}; font-size: 18px;"
+                f" font-weight: normal; background: transparent; border: none;")
+            self.footer.setStyleSheet(
+                "color: #999; font-size: 11px; padding-left: 8px;"
+                " background: transparent; border: none;")
         # 拖拽手柄颜色随主题刷新
         if hasattr(self, "_resize_handle"):
             self._resize_handle._apply_color()
+        # 导航滚动条配色随主题刷新
+        self._apply_nav_scroll_style()

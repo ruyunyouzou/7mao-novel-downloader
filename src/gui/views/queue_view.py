@@ -654,27 +654,100 @@ class QueueView(QWidget):
         layout.addWidget(self.count_label)
 
     def _build_volume_panel(self, parent_layout) -> None:
-        """构造底部常驻分卷进度面板：标题 + 每卷进度网格。无分卷任务时整体隐藏。"""
+        """构造底部常驻分卷进度面板：标题行（折叠/翻页）+ 每卷进度网格。
+
+        无分卷任务时整体隐藏。卷数可能远大于一屏（实测有 38 卷），因此采用
+        分页展示：每页固定 VOL_PANEL_PAGE_SIZE 卷，通过上一页/下一页翻看全部；
+        标题行右侧的折叠按钮可收起网格，只留一行标题。网格控件始终复用，
+        不随翻页/刷新重建，延续防卡顿设计。
+        """
+        self.VOL_PANEL_PAGE_SIZE = 12
+        self._vol_panel_page = 0
+        self._vol_panel_page_count = 1
+        self._vol_panel_total = 0
+        self._vol_panel_collapsed = False
+
         self.vol_panel = QFrame()
         self.vol_panel.setObjectName("queueVolPanel")
         self.vol_panel.setVisible(False)
         vp_root = QVBoxLayout(self.vol_panel)
         vp_root.setContentsMargins(8, 6, 8, 6)
         vp_root.setSpacing(5)
+
+        # ---- 标题行：标题 | 上一页 | 页码 | 下一页 | 折叠 ----
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
         self.vol_panel_title = QLabel()
         self.vol_panel_title.setObjectName("queueVolPanelTitle")
-        vp_root.addWidget(self.vol_panel_title)
-        # 网格：每行 [卷标签 | 小进度条 | 百分比]，最多 4 列（2 组）
+        title_row.addWidget(self.vol_panel_title, 1)
+
+        self.vol_page_prev = QPushButton("上一页")
+        self.vol_page_prev.setObjectName("queueVolPageBtn")
+        self.vol_page_prev.setToolTip("查看前一组分卷")
+        self.vol_page_prev.setStyleSheet("padding: 0px 6px; font-size: 10px;")
+        self.vol_page_label = QLabel("1/1")
+        self.vol_page_label.setObjectName("queueVolPanelPage")
+        self.vol_page_label.setAlignment(Qt.AlignCenter)
+        self.vol_page_label.setMinimumWidth(40)
+        self.vol_page_next = QPushButton("下一页")
+        self.vol_page_next.setObjectName("queueVolPageBtn")
+        self.vol_page_next.setToolTip("查看后一组分卷")
+        self.vol_page_next.setStyleSheet("padding: 0px 6px; font-size: 10px;")
+        for btn in (self.vol_page_prev, self.vol_page_next):
+            btn.setFixedHeight(20)
+        self.vol_page_prev.clicked.connect(lambda: self._vol_panel_turn(-1))
+        self.vol_page_next.clicked.connect(lambda: self._vol_panel_turn(1))
+
+        self.vol_panel_toggle = QPushButton("收起 ▲")
+        self.vol_panel_toggle.setObjectName("queueVolPageBtn")
+        self.vol_panel_toggle.setToolTip("收起/展开分卷明细")
+        self.vol_panel_toggle.setStyleSheet("padding: 0px 6px; font-size: 10px;")
+        self.vol_panel_toggle.setFixedHeight(20)
+        self.vol_panel_toggle.clicked.connect(self._vol_panel_toggle_collapse)
+
+        title_row.addWidget(self.vol_page_prev)
+        title_row.addWidget(self.vol_page_label)
+        title_row.addWidget(self.vol_page_next)
+        title_row.addWidget(self.vol_panel_toggle)
+        vp_root.addLayout(title_row)
+
+        # ---- 可折叠的明细容器 ----
+        self.vol_panel_body = QWidget()
+        body_layout = QVBoxLayout(self.vol_panel_body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
+        # 网格：每行 [卷标签 | 小进度条 | 百分比]，2 组/行
         self.vol_panel_grid = QGridLayout()
         self.vol_panel_grid.setContentsMargins(0, 0, 0, 0)
         self.vol_panel_grid.setHorizontalSpacing(12)
         self.vol_panel_grid.setVerticalSpacing(4)
-        vp_root.addLayout(self.vol_panel_grid)
+        body_layout.addLayout(self.vol_panel_grid)
+        vp_root.addWidget(self.vol_panel_body)
         parent_layout.addWidget(self.vol_panel)
+
         # 面板单元格复用池：避免每次刷新都 deleteLater+重建控件（原本 12 卷 ×
         # 3 控件 = 36 个控件带动画，高频刷新时开销极大）。
         self._vol_panel_cells: list = []
         self._vol_panel_sig: tuple | None = None
+
+    def _vol_panel_turn(self, delta: int) -> None:
+        """翻页：只重算面板，不重建任务卡片。"""
+        if self._vol_panel_page_count <= 1:
+            return
+        new_page = max(0, min(self._vol_panel_page + delta,
+                              self._vol_panel_page_count - 1))
+        if new_page == self._vol_panel_page:
+            return
+        self._vol_panel_page = new_page
+        self._vol_panel_sig = None  # 强制刷新面板控件
+        self._refresh_volume_panel(self.store.queue_all())
+
+    def _vol_panel_toggle_collapse(self) -> None:
+        """折叠/展开分卷明细；标题行与翻页控件始终保留。"""
+        self._vol_panel_collapsed = not self._vol_panel_collapsed
+        self.vol_panel_body.setVisible(not self._vol_panel_collapsed)
+        self.vol_panel_toggle.setText("展开 ▼" if self._vol_panel_collapsed else "收起 ▲")
 
     def _refresh_volume_panel(self, tasks: list) -> None:
         """用当前所有分卷任务的逐卷明细填充常驻面板（纯读取展示）。"""
@@ -691,14 +764,8 @@ class QueueView(QWidget):
                 self.vol_panel.setVisible(False)
                 return
             self.vol_panel.setVisible(True)
-            book = vol_tasks[0][0].get("book", {}) or {}
-            title = str(book.get("title", "") or "分卷任务")
-            if len(vol_tasks) > 1:
-                self.vol_panel_title.setText(f"📂 分卷进度总览 · {title}（+{len(vol_tasks) - 1} 个任务）")
-            else:
-                self.vol_panel_title.setText(f"📂 分卷进度总览 · {title}")
 
-            # 展平所有任务的卷到一个网格，每行放 2 组，最多显示 12 卷（6 行）避免面板过高
+            # 展平所有任务的卷：不再截断，全部卷都可通过翻页查看
             cells = []
             for t, vps in vol_tasks:
                 bk = str((t.get("book", {}) or {}).get("title", "") or "")
@@ -709,19 +776,45 @@ class QueueView(QWidget):
                     st = str(v.get("status") or "waiting")
                     pc = 100 if st == "done" else int(v.get("progress", 0) or 0)
                     cells.append((nm, st, pc))
-            cells = cells[:12]
+
+            # 分页：一屏固定 12 卷，超过则可翻页；页码越界时自动钳到末页
+            total = len(cells)
+            page_size = self.VOL_PANEL_PAGE_SIZE
+            page_count = max(1, (total + page_size - 1) // page_size)
+            self._vol_panel_total = total
+            self._vol_panel_page_count = page_count
+            if self._vol_panel_page >= page_count:
+                self._vol_panel_page = page_count - 1
+            elif self._vol_panel_page < 0:
+                self._vol_panel_page = 0
+            start = self._vol_panel_page * page_size
+            page_cells = cells[start:start + page_size]
+            self.vol_page_label.setText(f"{self._vol_panel_page + 1}/{page_count}")
+            self.vol_page_prev.setEnabled(self._vol_panel_page > 0)
+            self.vol_page_next.setEnabled(self._vol_panel_page < page_count - 1)
+            # 单页装得下时隐藏翻页控件，界面更干净
+            has_pages = page_count > 1
+            for w in (self.vol_page_prev, self.vol_page_label, self.vol_page_next):
+                w.setVisible(has_pages)
+
+            book = vol_tasks[0][0].get("book", {}) or {}
+            title = str(book.get("title", "") or "分卷任务")
+            suffix = f"（+{len(vol_tasks) - 1} 个任务）" if len(vol_tasks) > 1 else ""
+            self.vol_panel_title.setText(
+                f"📂 分卷进度总览 · {title}{suffix} · 共 {total} 卷")
             accent, dark = self._bar_colors()  # QueueView 自身即 view，无 .view 属性
 
-            # 数据签名：仅当展示内容（含标题）变化时才更新控件，纯进度数值
-            # 抖动若未改变任何整数百分比/状态则直接跳过，杜绝无谓重建。
-            sig = (self.vol_panel_title.text(), tuple(cells), accent, dark)
+            # 数据签名：仅当展示内容（含标题/页码/折叠）变化时才更新控件，
+            # 纯进度数值抖动若未改变任何整数百分比/状态则直接跳过，杜绝无谓重建。
+            sig = (self.vol_panel_title.text(), tuple(page_cells), accent, dark,
+                   self._vol_panel_page, self._vol_panel_collapsed)
             if sig == self._vol_panel_sig:
                 return
             self._vol_panel_sig = sig
 
             # 复用单元格：不足则新建，多余则隐藏（不 deleteLater，避免动画对象
             # 反复创建销毁触发 Qt 底层 refcount 问题）。
-            while len(self._vol_panel_cells) < len(cells):
+            while len(self._vol_panel_cells) < len(page_cells):
                 idx = len(self._vol_panel_cells)
                 row, col = divmod(idx, 2)
                 name_lbl = QLabel()
@@ -737,13 +830,13 @@ class QueueView(QWidget):
                     {"name": name_lbl, "bar": bar, "pct": pct_lbl,
                      "_st": None, "_colors": None})
             for idx, cell in enumerate(self._vol_panel_cells):
-                visible = idx < len(cells)
+                visible = idx < len(page_cells)
                 cell["name"].setVisible(visible)
                 cell["bar"].setVisible(visible)
                 cell["pct"].setVisible(visible)
                 if not visible:
                     continue
-                nm, st, pc = cells[idx]
+                nm, st, pc = page_cells[idx]
                 if cell["name"].text() != nm:
                     cell["name"].setText(nm)
                     cell["name"].setToolTip(nm)

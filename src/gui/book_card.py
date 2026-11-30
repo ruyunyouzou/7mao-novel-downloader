@@ -55,19 +55,24 @@ class CoverLoader(QThread):
         try:
             # 文库8（无论是否带 app_aid）优先取 Bangumi 官方高清大图，
             # 未命中再回退原通道（图片直链 / App API 二进制接口）。
-            from .wenku8_core.wenku8_official_cover import fetch_official_cover
             aid = self.app_aid
-            if aid:
+            if aid and not self.isInterruptionRequested():
+                from .wenku8_core.wenku8_official_cover import fetch_official_cover
                 official = fetch_official_cover(aid, self.title)
+                # 网络调用期间用户可能已翻页：信号此时已断开，尽早退出避免白做后续请求
+                if self.isInterruptionRequested():
+                    return
                 if official:
                     img = QImage.fromData(official)
                     if not img.isNull():
                         self.loaded.emit(aid, img)
                         return
-            if self.app_aid:
+            if self.app_aid and not self.isInterruptionRequested():
                 from .wenku8_core.wenku8_app_api import fetch_cover_data
                 # 图片直链优先（参考项目同款），失败回退 App API 二进制接口
                 raw = fetch_cover_data(self.app_aid)
+                if self.isInterruptionRequested():
+                    return
                 img = QImage.fromData(raw) if raw else QImage()
                 if not img.isNull():
                     self.loaded.emit(self.app_aid, img)
@@ -75,8 +80,12 @@ class CoverLoader(QThread):
             # 无 cover_aid 时走 cover URL。裸 requests.get 会被 img CDN 403
             #（返回 HTML 错误页）——这是全部书封面变占位图的根因。统一走
             # cover_helper 的智能入口（含官方大图 + 带头小图兜底）。
+            if not self.url or self.isInterruptionRequested():
+                return
             from .cover_helper import fetch_cover_smart
             raw = fetch_cover_smart(self.url, self.title)
+            if self.isInterruptionRequested():
+                return
             img = QImage.fromData(raw) if raw else QImage()
             if not img.isNull():
                 self.loaded.emit(self.url, img)
@@ -267,8 +276,11 @@ class BookCard(QFrame):
             loader.loaded.disconnect(self._on_cover)
         except (RuntimeError, TypeError):  # noqa: BLE001
             pass
-        # loader 已在 __init__ 纳入 _orphan_loaders 并连接了自释放；
-        # 这里只需尽量等待其自然结束，超时则由退出流程统一停止
+        # loader 已在 __init__ 纳入 _orphan_loaders 并连接了自释放。
+        # 关键：先请求协作中断，让 run() 在网络调用返回后立即退出；否则旧策略
+        # 对每张卡片 wait(1200ms)，20 张卡片的搜索结果重建会串行阻塞主线程
+        # 最坏约 24 秒（翻页/换源时"未响应"的主因）。短等待即可，超时由退出
+        # 流程的 stop_all / 全局追踪统一收尾，绝不 terminate（会丢信号/崩溃）。
         try:
             try:
                 from shiboken6 import isValid  # type: ignore
@@ -276,7 +288,11 @@ class BookCard(QFrame):
             except Exception:  # noqa: BLE001
                 alive = True
             if alive and loader.isRunning():
-                loader.wait(1200)
+                try:
+                    loader.requestInterruption()
+                except RuntimeError:  # noqa: BLE001
+                    pass
+                loader.wait(150)
         except RuntimeError:  # noqa: BLE001
             pass
 

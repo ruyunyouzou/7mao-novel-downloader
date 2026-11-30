@@ -80,6 +80,62 @@ def _official_cover_bytes_for(book_id, hd_path: str = "") -> bytes:
         return b""
 
 
+_HD_FALLBACK_DIR = os.path.join(
+    os.path.expanduser("~"), ".qimao_gui", "wenku8_hd_covers")
+
+
+def _ai_hd_cover_fallback(book_id) -> bytes:
+    """文库8分卷导出的「兜底封面」：把详情页模糊小图 AI 超分成清晰图。
+
+    背景：分卷导出时每卷优先用该卷插图页的竖图（cover_override）。整卷插图
+    都抓不到时，旧逻辑回退详情页那张 217×310 的压缩小图——糊得很明显。
+    这里改为回退「超分后的清晰大图」。
+
+    优先级：官方高清大图缓存 > 本地缓存过的「超分结果」> 现超分。任何一步
+    不可用（非 Windows / 无 Vulkan / 工具下载失败）都返回 b""，由 build_txt
+    继续回退原小图，行为与旧版完全一致——绝不因为清晰化失败而出不了书。
+
+    结果按 aid 缓存到本地，同一本书 38 卷只超分一次。
+    """
+    if not book_id:
+        return b""
+    # 1) 官方高清大图（Bangumi）已缓存：本身就是清晰图，优于超分
+    try:
+        from gui.wenku8_core.wenku8_official_cover import cached_official_cover
+        official = cached_official_cover(book_id)
+        if official:
+            return official
+    except Exception:  # noqa: BLE001
+        pass
+    # 2) 之前超分过的结果直接复用（零开销）
+    cache_path = os.path.join(_HD_FALLBACK_DIR, f"{book_id}_hd.png")
+    try:
+        if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 1024:
+            with open(cache_path, "rb") as f:
+                return f.read()
+    except Exception:  # noqa: BLE001
+        pass
+    # 3) 取详情页小图 -> AI 超分 -> 落盘缓存
+    try:
+        from gui import cover_hd as _chd
+        if not _chd.supported():
+            return b""
+        from gui.wenku8_core.wenku8_app_api import fetch_cover_data
+        small = fetch_cover_data(str(book_id))
+        if not small:
+            return b""
+        src = _chd.save_bytes_as_cover(small, f"wk8_{book_id}")
+        if not src:
+            return b""
+        out = _chd.upscale(src, out_path=cache_path)
+        if not out or not os.path.isfile(out):
+            return b""
+        with open(out, "rb") as f:
+            return f.read()
+    except Exception:  # noqa: BLE001
+        return b""
+
+
 class Wenku8BookSource(BookSource):
     """文库8章节源：自研内核，逐章明文抓取（无字体混淆）。"""
 
@@ -260,13 +316,13 @@ class Wenku8BookSource(BookSource):
         wanted = self.image_urls_in(texts)
         return [u for u in wanted if not self._image_cache.get(u)]
 
-    def volume_cover(self, volume_chapters, texts) -> bytes:
+    def volume_cover(self, volume_chapters, texts, book_id: str = "") -> bytes:
         """挑该卷插图章里的第一张竖图作为卷封面字节（仅文库8分卷用）。
 
         volume_chapters: group_volumes() 里某卷的 chapters（每个带 index）；
         texts: 全书正文列表，按 chapter['index'] 取对应正文。图片字节来自预取
         缓存，不发网络。没有竖图时退回插图章第一张成功的图，保证每卷封面
-        来自本卷；整卷插图都失败才返回 b''，由 build_txt 回退详情页总封面。
+        来自本卷；整卷插图都失败才返回 b''，由 build_txt 回退总封面。
         """
         from gui.wenku8_core.wenku8_volumes import (
             extract_image_urls, pick_cover_bytes, download_image,
@@ -299,7 +355,13 @@ class Wenku8BookSource(BookSource):
                     self._image_missing.remove(url)
             return data
 
-        return pick_cover_bytes(urls, self.get_image, retry=_retry)
+        picked = pick_cover_bytes(urls, self.get_image, retry=_retry)
+        if picked:
+            return picked
+        # 整卷插图都拿不到才走到这里：兜底图改为「AI 超分后的清晰封面」，
+        # 而不是 build_txt 回退的详情页模糊小图。超分结果按书缓存，38 卷
+        # 只算一次；不可用时返回 b""，build_txt 仍会回退小图（旧行为）。
+        return _ai_hd_cover_fallback(book_id or getattr(self, "_aid", ""))
 
     def _cache_images(self, text: str, rounds: int = 4) -> None:
         """抓到正文后，把其中的插图 URL 并发下载进缓存。
@@ -702,8 +764,10 @@ class Wenku8Downloader(DownloaderBase):
             _report(min(99, int(40 + i * span)))
 
             try:
-                # 卷封面：取该卷插图章里的第一张竖图（无则回退详情页总封面）。
-                cover_bytes = source.volume_cover(vol.get("chapters", []), _texts)
+                # 卷封面：取该卷插图章里的第一张竖图；整卷无图时回退
+                # AI 超分后的清晰封面（而非详情页模糊小图）。
+                cover_bytes = source.volume_cover(
+                    vol.get("chapters", []), _texts, book_id=str(book_id))
                 result = _build_txt(
                     book_id=str(book_id),
                     save_path=volume_root,

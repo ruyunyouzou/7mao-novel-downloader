@@ -1,0 +1,194 @@
+# -*- coding: utf-8 -*-
+"""番茄 / 七猫「封面 AI 清晰化」回归测试。
+
+约束（来自用户明确要求）：
+- 番茄：清晰化的对象必须是**用户自己导入的那张图**，不去联网另找图；
+- 七猫：**直接用本书原封面**超分，不需要用户导入任何图片；
+- 两者失败都必须安全降级为原图/默认封面，绝不阻断下载。
+"""
+import io
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PIL import Image
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+    yield QApplication.instance() or QApplication([])
+
+
+def _img_bytes(w=217, h=310, color=(30, 60, 90)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (w, h), color).save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _write(tmp_path, name="cover.jpg", w=217, h=310) -> str:
+    p = str(tmp_path / name)
+    with open(p, "wb") as f:
+        f.write(_img_bytes(w, h))
+    return p
+
+
+def test_fanqie_group_has_enhance_button(qapp, tmp_path):
+    """番茄弹窗必须有「AI 清晰化这张图」按钮，且未导入图时禁用。"""
+    from PySide6.QtWidgets import QPushButton
+    import gui.download_dialog as dd
+    from gui.fanqie_core.meta_override import remove_override
+
+    book = {"source": "fanqie", "id": "999111", "title": "测试番茄书"}
+    remove_override("999111")
+    dlg = dd.DownloadDialog(book)
+    try:
+        assert getattr(dlg, "fanqie_hd_btn", None) is not None
+        assert dlg.fanqie_hd_btn.text()
+        assert not dlg.fanqie_hd_btn.isEnabled()   # 没导入图 -> 不可点
+        assert dlg.findChildren(QPushButton)
+    finally:
+        dlg.close()
+
+
+def test_fanqie_enhance_uses_imported_image(qapp, tmp_path, monkeypatch):
+    """番茄：清晰化只作用于用户导入的那张图，不联网另找。"""
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+    from gui.fanqie_core.meta_override import remove_override
+
+    src = _write(tmp_path, "imported.jpg")
+    big = _write(tmp_path, "imported_hd.png", 868, 1240)
+
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: os.path.abspath(p) == os.path.abspath(big))
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    called = {}
+
+    def fake_upscale(path, out_path="", **kw):
+        called["src"] = path
+        return big
+
+    monkeypatch.setattr(chd, "upscale", fake_upscale)
+    # 断言不会去联网取本书封面
+    monkeypatch.setattr(chd, "book_cover_bytes",
+                        lambda b: pytest.fail("番茄不应联网另取封面"))
+
+    book = {"source": "fanqie", "id": "999222", "title": "测试番茄书"}
+    remove_override("999222")
+    dlg = dd.DownloadDialog(book)
+    try:
+        dlg.official_cover_path = src
+        worker = dd._UserCoverEnhanceWorker(src)
+        box = {}
+        worker.done.connect(lambda p, m: box.update(path=p, msg=m))
+        worker.run()
+        assert called["src"] == src, "清晰化的不是导入的那张图"
+        assert box.get("path") == big
+    finally:
+        dlg.close()
+
+
+def test_user_worker_keeps_original_when_unsupported(qapp, tmp_path, monkeypatch):
+    """不支持超分时返回原图路径，保证封面仍可用。"""
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+    src = _write(tmp_path)
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: False)
+    monkeypatch.setattr(chd, "supported", lambda: False)
+    w = dd._UserCoverEnhanceWorker(src)
+    box = {}
+    w.done.connect(lambda p, m: box.update(path=p, msg=m))
+    w.run()
+    assert box["path"] == src
+    assert "不支持" in box["msg"] or "原图" in box["msg"]
+
+
+def test_qimao_group_uses_book_cover_no_import(qapp, tmp_path, monkeypatch):
+    """七猫：弹窗只有「一键清晰化本书封面」，不需要导入图片。"""
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+
+    src = _write(tmp_path, "book.jpg")
+    big = _write(tmp_path, "book_hd.png", 868, 1240)
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: os.path.abspath(p) == os.path.abspath(big))
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    monkeypatch.setattr(chd, "book_cover_bytes", lambda b: _img_bytes())
+    monkeypatch.setattr(chd, "save_bytes_as_cover", lambda d, h="": src)
+    monkeypatch.setattr(chd, "upscale", lambda p, out_path="", **kw: big)
+
+    book = {"source": "qimao", "id": "888", "title": "测试七猫书"}
+    dlg = dd.DownloadDialog(book)
+    try:
+        assert getattr(dlg, "_qimao_hd_group", None) is not None
+        # 七猫分组不应出现任何「导入自己的图片」按钮
+        hint_texts = [b.text() for b in dlg._qimao_hd_group.findChildren(
+            type(dlg.qimao_hd_preview).__mro__[1]) if hasattr(b, "text")]
+        from PySide6.QtWidgets import QPushButton
+        btns = [b.text() for b in dlg._qimao_hd_group.findChildren(QPushButton)]
+        assert not any("导入" in t for t in btns), f"七猫不应要求导入图片: {btns}"
+
+        worker = dd._BookCoverFetchEnhanceWorker(book)
+        box = {}
+        worker.done.connect(lambda p, m: box.update(path=p, msg=m))
+        worker.run()
+        assert box.get("path") == big, "七猫未使用本书封面超分结果"
+    finally:
+        dlg.close()
+
+
+def test_qimao_options_pass_hd_cover_path(qapp, tmp_path):
+    """七猫选了清晰化封面后，options() 要把它传给内核。"""
+    import gui.download_dialog as dd
+    hd = _write(tmp_path, "hd.jpg", 868, 1240)
+    book = {"source": "qimao", "id": "888", "title": "测试七猫书"}
+    dlg = dd.DownloadDialog(book)
+    try:
+        dlg.qimao_hd_path = hd
+        assert dlg.options().get("hd_cover_path") == hd
+        dlg.qimao_hd_path = ""
+        assert "hd_cover_path" not in dlg.options()
+    finally:
+        dlg.close()
+
+
+def test_qimao_plugin_embeds_hd_cover(tmp_path, monkeypatch):
+    """七猫插件要把 hd_cover_path 作为 cover_bytes 传给 build_txt。"""
+    import plugins.qimao_downloader_plugin as qp
+
+    hd = _write(tmp_path, "hd.jpg", 868, 1240)
+    captured = {}
+
+    def fake_build_txt(**kw):
+        captured.update(kw)
+        return {"file_path": str(tmp_path / "out.epub"), "chapters": 1,
+                "total": 1, "total_chapters": 1, "start_chapter": 1, "end_chapter": 1,
+                "title": "测试七猫书", "author": ""}
+
+    monkeypatch.setattr(qp, "build_txt", fake_build_txt, raising=False)
+    dl = qp.QimaoRealDownloader()
+    dl.download("888", str(tmp_path), fmt="epub", progress_cb=lambda p: None,
+                title="测试七猫书", hd_cover_path=hd)
+    with open(hd, "rb") as f:
+        expect = f.read()
+    assert captured.get("cover_bytes") == expect
+
+
+def test_qimao_plugin_ignores_missing_hd_file(tmp_path, monkeypatch):
+    """hd_cover_path 指向不存在文件时，cover_bytes 必须为空而不是报错。"""
+    import plugins.qimao_downloader_plugin as qp
+    captured = {}
+    monkeypatch.setattr(qp, "build_txt",
+                        lambda **kw: (captured.update(kw),
+                                      {"file_path": "x", "chapters": 0,
+                                       "total": 0, "total_chapters": 0, "start_chapter": 1, "end_chapter": 0,
+                                       "title": "t", "author": ""})[1], raising=False)
+    dl = qp.QimaoRealDownloader()
+    dl.download("888", str(tmp_path), fmt="epub", progress_cb=lambda p: None,
+                title="t", hd_cover_path=str(tmp_path / "not_exist.png"))
+    assert captured.get("cover_bytes") == b""

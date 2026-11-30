@@ -207,13 +207,102 @@ class _BookCoverEnhanceWorker(QThread):
             self.progress.emit(100)
 
 
+class _UserCoverEnhanceWorker(QThread):
+    """把**用户自己导入的封面图**做 AI 超分（番茄/七猫用）。
+
+    番茄的资源库里经常是压缩宣传图、七猫的用户自备图也可能偏糊。用户选好
+    本地图后点「AI 清晰化」，这里在后台跑 Real-ESRGAN，完成后由调用方落盘
+    为正式封面文件。失败一律保留原图（返回原路径），绝不阻断下载。
+    """
+
+    done = Signal(str, str)     # (结果路径, 状态文案)；路径=原图表示未清晰化
+    progress = Signal(int)
+    status = Signal(str)
+
+    def __init__(self, src_path: str, parent=None) -> None:
+        super().__init__(parent)
+        self.src_path = str(src_path or "")
+        _orphan_cover_hd_workers.add(self)
+        self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
+
+    def run(self) -> None:
+        try:
+            from . import cover_hd
+            src = self.src_path
+            if not (src and os.path.isfile(src)):
+                self.done.emit("", "未找到图片文件，请重新选择")
+                return
+            if cover_hd.is_hd_image(src):
+                self.done.emit(src, "这张图已经很清晰（≥300×420），无需再放大")
+                return
+            if not cover_hd.supported():
+                self.done.emit(src, "当前系统不支持 AI 清晰化，已使用原图（仅 Windows + Vulkan 可用）")
+                return
+            self.status.emit("正在 AI 清晰化导入的图片…")
+            out = cover_hd.upscale(
+                src, progress_cb=lambda p: self.progress.emit(p))
+            if out and os.path.isfile(out):
+                self.done.emit(out, "已清晰化，将用作本次封面")
+            else:
+                self.done.emit(src, "清晰化失败，已使用原图（需 Windows + Vulkan）")
+        except Exception:  # noqa: BLE001
+            self.done.emit(self.src_path, "处理失败，已使用原图")
+        finally:
+            self.progress.emit(100)
+
+
+class _BookCoverFetchEnhanceWorker(QThread):
+    """七猫：取本书自带封面 → AI 超分（用户不需要导入任何图）。
+
+    七猫没有文库8那套「官方高清大图」通道，自带封面就是 App 里那张压缩图，
+    所以这里直接拿 OriginalCover 再超分，结果作为本次封面。
+    """
+
+    done = Signal(str, str)
+    progress = Signal(int)
+    status = Signal(str)
+
+    def __init__(self, book: Dict[str, Any], parent=None) -> None:
+        super().__init__(parent)
+        self.book = dict(book or {})
+        _orphan_cover_hd_workers.add(self)
+        self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
+
+    def run(self) -> None:
+        try:
+            from . import cover_hd
+            self.status.emit("正在读取本书封面…")
+            data = cover_hd.book_cover_bytes(self.book)
+            src = cover_hd.save_bytes_as_cover(
+                data, f"qimao_{self.book.get('id', '')}")
+            if not (src and os.path.isfile(src)):
+                self.done.emit("", "未能读取本书封面，请改用「导入自己的图片」")
+                return
+            if cover_hd.is_hd_image(src):
+                self.done.emit(src, "本书封面已足够清晰（≥300×420），直接使用")
+                return
+            if not cover_hd.supported():
+                self.done.emit(src, "当前系统不支持 AI 清晰化，已使用本书原封面")
+                return
+            self.status.emit("正在 AI 清晰化本书封面…")
+            out = cover_hd.upscale(
+                src, progress_cb=lambda p: self.progress.emit(p))
+            if out and os.path.isfile(out):
+                self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
+            else:
+                self.done.emit(src, "清晰化失败，已使用本书原封面")
+        except Exception:  # noqa: BLE001
+            self.done.emit("", "处理失败，已使用默认封面")
+        finally:
+            self.progress.emit(100)
+
+
 def _release_catalog_worker(worker: "_Wenku8CatalogWorker") -> None:
     _orphan_catalog_workers.discard(worker)
     try:
         worker.deleteLater()
     except RuntimeError:  # noqa: BLE001 - C++ 对象已销毁
         pass
-
 
 class _Wenku8CatalogWorker(QThread):
     """文库8目录后台加载（仅分卷面板用）。
@@ -405,16 +494,31 @@ class DownloadDialog(QDialog):
             row_ot.addWidget(self.official_title_edit, 1)
             g_lay.addLayout(row_ot)
             # 本地封面图（App「保存」得到的原图，推荐）
+            self.fanqie_hd_status = None
+            self._fanqie_hd_worker = None
             row_pick = QHBoxLayout()
             pick_btn = QPushButton(tr("dlg.official_pick"))
             pick_btn.clicked.connect(self._pick_official_cover)
             row_pick.addWidget(pick_btn)
+            # AI 清晰化：把用户自己导入的那张图超分，结果直接替换本次封面
+            self.fanqie_hd_btn = QPushButton(tr("dlg.hd_upscale_imported"))
+            self.fanqie_hd_btn.setProperty("accent", "true")
+            self.fanqie_hd_btn.setToolTip(tr("dlg.hd_upscale_imported_tip"))
+            self.fanqie_hd_btn.clicked.connect(self._fanqie_upscale_imported)
+            self.fanqie_hd_btn.setEnabled(bool(self.official_cover_path))
+            row_pick.addWidget(self.fanqie_hd_btn)
             self.official_cover_label = QLabel(
                 tr("dlg.official_cover_set") if self.official_cover_path
                 else tr("dlg.official_cover_none"))
             self.official_cover_label.setStyleSheet("color: #888;")
             row_pick.addWidget(self.official_cover_label, 1)
             g_lay.addLayout(row_pick)
+            # 清晰化状态/进度（仅导入图片后可见）
+            self.fanqie_hd_status = QLabel("")
+            self.fanqie_hd_status.setWordWrap(True)
+            self.fanqie_hd_status.setStyleSheet("color: #4da3ff; font-size: 11px;")
+            self.fanqie_hd_status.setVisible(False)
+            g_lay.addWidget(self.fanqie_hd_status)
             # 封面预览：选完即可看到实际用到的封面图，避免"选了没生效"的错觉
             self.official_cover_preview = QLabel()
             self.official_cover_preview.setObjectName("officialCoverPreview")
@@ -549,6 +653,62 @@ class DownloadDialog(QDialog):
 
             lay.addWidget(grp)
             self._hd_group = grp
+
+        # ===== 封面清晰化（七猫：直接用本书原封面做 AI 超分）=====
+        # 七猫没有文库8那套官方大图通道，自带封面往往就是 App 里的压缩图。
+        # 七猫是本地自有书源，不需要用户导入任何图片：点一下直接取本书原封面
+        # 超分，结果用作本次 EPUB 封面。
+        self._qimao_hd_group = None
+        self.qimao_hd_path = ""          # 本次下载用的七猫封面路径
+        self.qimao_hd_preview = None
+        self.qimao_hd_status = None
+        self.qimao_hd_progress = None
+        self._qimao_hd_worker = None
+        if str(book.get("source", "") or "") == "qimao":
+            grp = QGroupBox(tr("dlg.qimao_hd_group"))
+            q_lay = QVBoxLayout(grp)
+            q_lay.setSpacing(8)
+            hint = QLabel(tr("dlg.qimao_hd_hint"))
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: #888;")
+            q_lay.addWidget(hint)
+
+            prev_row = QHBoxLayout()
+            prev_row.setSpacing(12)
+            self.qimao_hd_preview = QLabel(tr("dlg.hd_none_short"))
+            self.qimao_hd_preview.setObjectName("qimaoHdPreview")
+            self.qimao_hd_preview.setAlignment(Qt.AlignCenter)
+            self.qimao_hd_preview.setWordWrap(True)
+            self.qimao_hd_preview.setFixedSize(96, 132)
+            self.qimao_hd_preview.setStyleSheet(
+                "border: 1px solid #555; border-radius: 6px; background: #222; color: #888;")
+            prev_row.addWidget(self.qimao_hd_preview, 0, Qt.AlignTop)
+            info_col = QVBoxLayout()
+            info_col.setSpacing(6)
+            self.qimao_hd_status = QLabel(tr("dlg.qimao_hd_none"))
+            self.qimao_hd_status.setStyleSheet("color: #c9c9d4;")
+            self.qimao_hd_status.setWordWrap(True)
+            info_col.addWidget(self.qimao_hd_status)
+            self.qimao_hd_progress = QLabel("")
+            self.qimao_hd_progress.setStyleSheet("color: #4da3ff; font-weight: 600;")
+            info_col.addWidget(self.qimao_hd_progress)
+            info_col.addStretch(1)
+            prev_row.addLayout(info_col, 1)
+            q_lay.addLayout(prev_row)
+
+            # 唯一主操作：对本书原封面一键清晰化（不需要导入任何图）
+            q_enhance = QPushButton(tr("dlg.qimao_hd_enhance"))
+            q_enhance.setProperty("accent", "true")
+            q_enhance.setToolTip(tr("dlg.qimao_hd_enhance_tip"))
+            q_enhance.clicked.connect(self._qimao_hd_enhance_book)
+            q_lay.addWidget(q_enhance)
+
+            q_clear = QPushButton(tr("dlg.hd_clear"))
+            q_clear.clicked.connect(self._qimao_hd_clear)
+            q_lay.addWidget(q_clear)
+
+            lay.addWidget(grp)
+            self._qimao_hd_group = grp
 
         # 分区标题：EPUB 排版
         lay.addWidget(self._section_title("✨", "EPUB 排版", "仅 EPUB 生效"))
@@ -1084,6 +1244,8 @@ class DownloadDialog(QDialog):
         title = self.official_title_edit.text().strip() if self.official_title_edit else ""
         set_override(bid, title=title, cover_path=saved)
         self._official_cleared = False
+        if getattr(self, "fanqie_hd_btn", None) is not None:
+            self.fanqie_hd_btn.setEnabled(True)
         if self.official_cover_label is not None:
             self.official_cover_label.setText(tr("dlg.official_cover_set"))
         self._refresh_cover_preview()
@@ -1275,6 +1437,120 @@ class DownloadDialog(QDialog):
         w = _CoverHDWorker("upscale", src)
         self._hd_start_worker(w)
 
+    # ---------- 番茄：对用户导入的图做 AI 清晰化 ----------
+    def _fanqie_set_status(self, text: str, show: bool = True) -> None:
+        lbl = getattr(self, "fanqie_hd_status", None)
+        if lbl is not None:
+            lbl.setText(text)
+            lbl.setVisible(bool(show and text))
+
+    def _fanqie_upscale_imported(self) -> None:
+        """把**用户自己导入的那张封面图**做 AI 超分，结果替换本次封面。
+
+        这是番茄的诉求：封面由用户导入，清晰化的对象就是这一张，不去联网
+        另找图。超分完成后写回覆盖表（持久化），下次打开弹窗仍是清晰版。
+        """
+        from . import cover_hd as _chd
+        src = self.official_cover_path
+        if not (src and os.path.isfile(src)):
+            self._fanqie_set_status(tr("dlg.hd_need_import"))
+            return
+        if not _chd.supported():
+            self._fanqie_set_status(tr("dlg.hd_unsupported"))
+            return
+        self._fanqie_set_status(tr("dlg.hd_enhancing"))
+        worker = _UserCoverEnhanceWorker(src)
+        old = getattr(self, "_fanqie_hd_worker", None)
+        if old is not None:
+            for sig in (getattr(old, "done", None), getattr(old, "status", None),
+                        getattr(old, "progress", None)):
+                if sig is not None:
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):  # noqa: BLE001
+                        pass
+        self._fanqie_hd_worker = worker
+        worker.status.connect(lambda s: self._fanqie_set_status(s))
+        worker.progress.connect(
+            lambda p: self._fanqie_set_status(f"{tr('dlg.hd_enhancing')} {p}%"))
+        worker.done.connect(self._on_fanqie_hd_done)
+        worker.start()
+
+    def _on_fanqie_hd_done(self, path: str, message: str) -> None:
+        """超分完成：写回覆盖表并刷新预览。失败时 path 是原图，照常保留。"""
+        if not (path and os.path.isfile(path)):
+            self._fanqie_set_status(message or tr("dlg.hd_fail"))
+            return
+        bid = str(self.book.get("id", "") or "")
+        try:
+            from .fanqie_core.meta_override import save_cover_file, set_override
+            saved = save_cover_file(bid, path)
+            if saved:
+                self.official_cover_path = saved
+                title = (self.official_title_edit.text().strip()
+                         if self.official_title_edit else "")
+                set_override(bid, title=title, cover_path=saved)
+        except Exception:  # noqa: BLE001 - 落盘失败也不影响本次使用
+            pass
+        self._refresh_cover_preview()
+        self._fanqie_set_status(message)
+
+    # ---------- 七猫：直接用本书原封面做 AI 超分 ----------
+    def _qimao_set_status(self, text: str, progress: str = "") -> None:
+        lbl = getattr(self, "qimao_hd_status", None)
+        if lbl is not None:
+            lbl.setText(text)
+        pl = getattr(self, "qimao_hd_progress", None)
+        if pl is not None:
+            pl.setText(progress)
+
+    def _qimao_set_preview(self, path: str) -> None:
+        label = getattr(self, "qimao_hd_preview", None)
+        if label is None:
+            return
+        if path and os.path.isfile(path):
+            pixmap = QPixmap(path)
+            if not pixmap.isNull():
+                label.setText("")
+                label.setPixmap(pixmap.scaled(
+                    max(80, label.width() - 8), 142,
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                return
+        label.setPixmap(QPixmap())
+        label.setText(tr("dlg.hd_none_short"))
+
+    def _qimao_hd_enhance_book(self) -> None:
+        """一键清晰化本书原封面（七猫不需要用户导入任何图片）。"""
+        self._qimao_set_status(tr("dlg.hd_enhancing"), "0%")
+        worker = _BookCoverFetchEnhanceWorker(self.book)
+        old = getattr(self, "_qimao_hd_worker", None)
+        if old is not None:
+            for sig in (getattr(old, "done", None), getattr(old, "status", None),
+                        getattr(old, "progress", None)):
+                if sig is not None:
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):  # noqa: BLE001
+                        pass
+        self._qimao_hd_worker = worker
+        worker.status.connect(lambda s: self._qimao_set_status(s))
+        worker.progress.connect(
+            lambda p: self._qimao_set_status(tr("dlg.hd_enhancing"), f"{p}%"))
+        worker.done.connect(self._on_qimao_hd_done)
+        worker.start()
+
+    def _on_qimao_hd_done(self, path: str, message: str) -> None:
+        self.qimao_hd_path = path if (path and os.path.isfile(path)) else ""
+        if path:
+            self._qimao_set_preview(path)
+        self._qimao_set_status(message, "")
+
+    def _qimao_hd_clear(self) -> None:
+        """清除清晰化结果，回到七猫默认封面。"""
+        self.qimao_hd_path = ""
+        self._qimao_set_preview("")
+        self._qimao_set_status(tr("dlg.qimao_hd_none"), "")
+
     def _hd_clear(self) -> None:
         """清除清晰化结果，回到本书默认封面；原图仍保留可供再次清晰化。"""
         self.hd_cover_path = ""
@@ -1343,6 +1619,10 @@ class DownloadDialog(QDialog):
         # 封面高清化（本次下载临时指定高清封面，透传给文库8内核）
         if getattr(self, "_hd_group", None) is not None and self.hd_cover_path:
             opts["hd_cover_path"] = self.hd_cover_path
+
+        # 七猫封面清晰化：直接用超分后的本书封面
+        if getattr(self, "_qimao_hd_group", None) is not None and self.qimao_hd_path:
+            opts["hd_cover_path"] = self.qimao_hd_path
 
         # 番茄官方信息修正（透传给内核写入覆盖表）
         if self._official_group is not None:
