@@ -179,12 +179,20 @@ class DataStore:
             self._save(self.queue_path, self._queue)
             return deepcopy(task)
 
-    def queue_update(self, task_id: str, changes: Dict[str, Any]) -> bool:
+    def queue_update(self, task_id: str, changes: Dict[str, Any],
+                     save: bool = True) -> bool:
+        """更新任务字段。
+
+        :param save: 是否立即写盘。高频进度刷新（progress / 逐卷明细）传
+            False 只改内存，避免每次回调整文件写盘造成卡顿；任务状态变化
+            （完成/失败/取消）必须传 True 落盘，保证重启后状态不丢。
+        """
         with self._lock:
             for t in self._queue:
                 if t.get("id") == task_id:
                     t.update(changes)
-                    self._save(self.queue_path, self._queue)
+                    if save:
+                        self._save(self.queue_path, self._queue)
                     return True
             return False
 

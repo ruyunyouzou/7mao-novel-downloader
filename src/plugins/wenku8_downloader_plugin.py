@@ -55,13 +55,24 @@ class _SharedMeta:
 _SHARED_META = _SharedMeta()
 
 
-def _official_cover_bytes_for(book_id) -> bytes:
-    """取本地缓存的 Bangumi 官方高清封面（零网络），供整本 EPUB 内嵌封面用。
+def _official_cover_bytes_for(book_id, hd_path: str = "") -> bytes:
+    """取官方高清封面字节，供整本 EPUB 内嵌封面用。
 
-    下载阶段不再联网查 Bangumi（避免拖慢下载/触发风控）；UI 在搜索/详情
-    展示时已把官方大图落盘缓存，这里直接读。没缓存则 b""，build_txt 会
-    回退原来的文库8官方小图网络下载，行为与之前完全一致。
+    优先级：
+    1. hd_path —— 用户在下载页「封面高清化」里指定的本地高清图（以图搜图/
+       粘贴URL/AI超分得到），最高优先，本次下载立即生效；
+    2. Bangumi 官方大图本地缓存（零网络，UI 搜索/详情时已落盘）；
+    3. 都没有则 b""，build_txt 回退文库8小图，行为与之前完全一致。
     """
+    # 用户在下载页指定的高清封面（本次下载临时生效）
+    if hd_path:
+        try:
+            with open(hd_path, "rb") as f:
+                data = f.read()
+            if data[:2] == b"\xff\xd8" or data[:8] == b"\x89PNG\r\n\x1a\n":
+                return data
+        except Exception:  # noqa: BLE001
+            pass
     try:
         from gui.wenku8_core.wenku8_official_cover import cached_official_cover
         return cached_official_cover(book_id)
@@ -872,7 +883,8 @@ class Wenku8Downloader(DownloaderBase):
                 tail_fixed=str(tail_fixed),
                 smart_art=bool(smart_art),
                 source=source,
-                cover_bytes=_official_cover_bytes_for(book_id),
+                cover_bytes=_official_cover_bytes_for(
+                    book_id, str(kwargs.get("hd_cover_path", "") or "")),
             )
             # 严格模式：build_txt 渲染时遇到缺图会抛 QimaoError（图和书须一起
             # 成功），被下方 except 捕获判失败；走到这里说明正文和插图都齐全。

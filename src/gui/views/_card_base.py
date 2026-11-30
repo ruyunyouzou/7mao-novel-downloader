@@ -180,6 +180,20 @@ class _CardBase(QFrame):
         """
         from ..cover_helper import AsyncCover, fallback_pixmap, scaled_pixmap
 
+        # 签名缓存：队列卡片高频刷新（分卷导出每秒可达数十次），若封面三要素
+        # 未变则跳过整个加载流程——否则每次都新建 AsyncCover 网络线程，造成
+        # 线程堆积与严重卡顿。仅当 title/path/cover_url 变化时才重新加载。
+        sig = (title, path, cover_url)
+        if getattr(self, "_cover_sig", None) == sig:
+            return
+        self._cover_sig = sig  # type: ignore[attr-defined]
+
+        old = getattr(self, "_cover_loader", None)
+        if old is not None:
+            try:
+                old.loaded.disconnect()
+            except Exception:  # noqa: BLE001
+                pass
         self._cover_loader = None  # type: ignore[attr-defined]
         img = None
         if path:

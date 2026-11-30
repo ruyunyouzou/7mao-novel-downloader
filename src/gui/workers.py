@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QThread, Signal, QMutex, QMutexLocker
@@ -197,14 +198,45 @@ class DownloadWorker(QThread):
                 self.cancelled.emit()
                 return
 
+            # 进度节流状态：分卷导出时每卷 step=1 回调，20 卷可达约 2000 次，
+            # 若每次都 emit 会触发全量 UI 刷新 + 磁盘写入，导致严重卡顿。
+            # 用「整数百分比变化 + 最小时间间隔」节流，卷状态切换（开始/完成/
+            # 失败）与终态 100% 则强制发，保证关键信息不丢。
+            _last_ts = [0.0]
+            _last_pct = [-1]
+            _last_status_sig = [None]
+
             def progress_cb(p, volumes=None):
-                # 进度回调中处理暂停与取消
+                # 进度回调中处理暂停与取消 —— 每次都检查，节流不影响响应
                 if self._check_pause():
                     raise DownloadCancelled()
-                self.progress.emit(int(p))
-                # 分卷导出：把每卷实时明细转给队列卡片逐卷显示；非分卷内核
-                # 永远不传 volumes，信号不触发，零影响。Qt 队列连接会复制对象，
-                # 这里主动深拷贝，避免插件后续原地修改同一 list 导致 UI 读到旧值。
+                pct = int(p)
+                now = time.monotonic()
+
+                # 卷状态签名：任一卷开始/完成/失败必须立即刷新（不能节流掉）
+                status_sig = None
+                if volumes is not None:
+                    try:
+                        status_sig = tuple(
+                            str(v.get("status") or "") for v in volumes)
+                    except Exception:  # noqa: BLE001
+                        status_sig = None
+                status_changed = (
+                    status_sig is not None and status_sig != _last_status_sig[0])
+                pct_changed = pct != _last_pct[0]
+                throttled = (now - _last_ts[0]) < 0.12
+                must_emit = pct >= 100 or status_changed
+                if not must_emit and (not pct_changed or throttled):
+                    return
+
+                _last_ts[0] = now
+                _last_pct[0] = pct
+                _last_status_sig[0] = status_sig
+
+                # 顺序关键：先更新数据（volume_progress），再发进度（progress
+                # 触发 refresh）。Qt 队列连接按 emit 顺序投递，这样 refresh
+                # 读到的 extra 已是最新，避免逐卷进度"慢一拍"。非分卷内核
+                # 永远不传 volumes，该信号不触发，零影响。
                 if volumes is not None:
                     try:
                         self.volume_progress.emit(
@@ -213,6 +245,7 @@ class DownloadWorker(QThread):
                         )
                     except Exception:  # noqa: BLE001
                         pass
+                self.progress.emit(pct)
 
             # 下载选项（章节范围 / 文件名模板等）随请求透传给下载内核
             extra = dict(self.options)

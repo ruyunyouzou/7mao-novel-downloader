@@ -28,7 +28,25 @@ from PySide6.QtGui import QColor, QPainter, QLinearGradient
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea, QFrame, QLabel,
     QPushButton, QSpinBox, QStackedWidget, QMenu, QMessageBox, QSizePolicy,
+    QApplication,
 )
+
+
+def _repolish(widget) -> None:
+    """重设控件样式（属性选择器 volState/expanded 变化后触发）。
+
+    用应用级 style 长期存活对象，避免 ``widget.style()`` 返回临时对象在
+    PySide6 下高频 polish 触发引用计数错误（离屏高频刷新时实测可复现）。
+    """
+    app = QApplication.instance()
+    style = app.style() if app is not None else None
+    if style is None:
+        return
+    try:
+        style.unpolish(widget)
+        style.polish(widget)
+    except Exception:  # noqa: BLE001
+        pass
 
 from ..datastore import DataStore
 from ..i18n import tr
@@ -317,7 +335,7 @@ class TaskCard(_CardBase):
             ("收起分卷进度  ▲" if self._vol_expanded else "▼ 展开查看每卷进度 ▼")
         )
         self.vol_toggle.setProperty("expanded", self._vol_expanded)
-        self.vol_toggle.style().polish(self.vol_toggle)
+        _repolish(self.vol_toggle)
         # 展开态才让进行中的小进度条跑流光，收起即停止省资源
         for row in self._vol_rows:
             parts = getattr(row, "_parts", {})
@@ -355,6 +373,8 @@ class TaskCard(_CardBase):
         row._parts = {  # type: ignore[attr-defined]
             "idx": idx_lbl, "name": name_lbl, "bar": bar,
             "pct": pct_lbl, "state": state_lbl,
+            "_last_status": None, "_last_pct": None, "_last_name": None,
+            "_last_colors": None,
         }
         return row
 
@@ -368,6 +388,7 @@ class TaskCard(_CardBase):
         for i, row in enumerate(self._vol_rows):
             row.setVisible(i < n)
         done = 0
+        accent, dark = self.view._bar_colors()
         for i, v in enumerate(vps):
             if i >= len(self._vol_rows):
                 break
@@ -376,25 +397,33 @@ class TaskCard(_CardBase):
             pct = int(v.get("progress", 0) or 0)
             if status == "done":
                 pct = 100
-            if status == "done":
                 done += 1
             name = str(v.get("name") or f"第{i + 1}卷")
             chap = int(v.get("chapters", 0) or 0)
-            p["idx"].setText("✓" if status == "done" else str(i + 1))
-            p["idx"].setProperty("volState", status)
-            p["name"].setText(f"{name}（{chap}章）" if chap else name)
-            p["name"].setToolTip(name)
-            accent, dark = self.view._bar_colors()
-            p["bar"].apply_colors(accent, dark)
-            p["bar"].setValue(pct)
+            # 只在真正变化时改控件：进度条 setValue 内部有动画，重复设同一值
+            # 会反复重启动画；样式 polish 一次代价高，仅在状态切换时做。
+            status_changed = p["_last_status"] != status
+            if p["_last_pct"] != pct:
+                p["_last_pct"] = pct
+                p["bar"].setValue(pct)
+                p["pct"].setText(f"{pct}%" if status != "waiting" else "—")
+            if p["_last_name"] != name:
+                p["_last_name"] = name
+                p["name"].setText(f"{name}（{chap}章）" if chap else name)
+                p["name"].setToolTip(name)
+            if p["_last_colors"] != (accent, dark):
+                p["_last_colors"] = (accent, dark)
+                p["bar"].apply_colors(accent, dark)
+            if status_changed:
+                p["_last_status"] = status
+                p["idx"].setText("✓" if status == "done" else str(i + 1))
+                state_text = {"done": "完成", "downloading": "下载中",
+                              "waiting": "等待中", "failed": "失败"}.get(status, status)
+                p["state"].setText(state_text)
+                for w in (p["idx"], p["pct"], p["state"]):
+                    w.setProperty("volState", status)
+                    _repolish(w)
             p["bar"].setFlowing(status == "downloading" and self._vol_expanded)
-            p["pct"].setText(f"{pct}%" if status != "waiting" else "—")
-            state_text = {"done": "完成", "downloading": "下载中",
-                          "waiting": "等待中", "failed": "失败"}.get(status, status)
-            p["state"].setText(state_text)
-            for w in (p["idx"], p["pct"], p["state"]):
-                w.setProperty("volState", status)
-                w.style().polish(w)
         self.vol_summary.setText(f"分卷进度 · {done}/{n} 卷完成")
 
     def update_data(self, task: Dict[str, Any], selected: bool = False) -> None:
@@ -642,6 +671,10 @@ class QueueView(QWidget):
         self.vol_panel_grid.setVerticalSpacing(4)
         vp_root.addLayout(self.vol_panel_grid)
         parent_layout.addWidget(self.vol_panel)
+        # 面板单元格复用池：避免每次刷新都 deleteLater+重建控件（原本 12 卷 ×
+        # 3 控件 = 36 个控件带动画，高频刷新时开销极大）。
+        self._vol_panel_cells: list = []
+        self._vol_panel_sig: tuple | None = None
 
     def _refresh_volume_panel(self, tasks: list) -> None:
         """用当前所有分卷任务的逐卷明细填充常驻面板（纯读取展示）。"""
@@ -665,13 +698,6 @@ class QueueView(QWidget):
             else:
                 self.vol_panel_title.setText(f"📂 分卷进度总览 · {title}")
 
-            # 清空旧网格控件
-            while self.vol_panel_grid.count():
-                item = self.vol_panel_grid.takeAt(0)
-                w = item.widget()
-                if w is not None:
-                    w.deleteLater()
-
             # 展平所有任务的卷到一个网格，每行放 2 组，最多显示 12 卷（6 行）避免面板过高
             cells = []
             for t, vps in vol_tasks:
@@ -685,21 +711,54 @@ class QueueView(QWidget):
                     cells.append((nm, st, pc))
             cells = cells[:12]
             accent, dark = self._bar_colors()  # QueueView 自身即 view，无 .view 属性
-            for idx, (nm, st, pc) in enumerate(cells):
+
+            # 数据签名：仅当展示内容（含标题）变化时才更新控件，纯进度数值
+            # 抖动若未改变任何整数百分比/状态则直接跳过，杜绝无谓重建。
+            sig = (self.vol_panel_title.text(), tuple(cells), accent, dark)
+            if sig == self._vol_panel_sig:
+                return
+            self._vol_panel_sig = sig
+
+            # 复用单元格：不足则新建，多余则隐藏（不 deleteLater，避免动画对象
+            # 反复创建销毁触发 Qt 底层 refcount 问题）。
+            while len(self._vol_panel_cells) < len(cells):
+                idx = len(self._vol_panel_cells)
                 row, col = divmod(idx, 2)
-                name_lbl = QLabel(nm)
+                name_lbl = QLabel()
                 name_lbl.setObjectName("queueVolPanelName")
-                name_lbl.setToolTip(nm)
                 bar = GlowProgressBar(height=5)
                 bar.apply_colors(accent, dark)
-                bar.setValue(pc)
-                bar.setFlowing(False)
-                pct_lbl = QLabel("完成" if st == "done" else (f"{pc}%" if st != "waiting" else "—"))
+                pct_lbl = QLabel()
                 pct_lbl.setObjectName("queueVolPanelPct")
-                pct_lbl.setProperty("volState", st)
                 self.vol_panel_grid.addWidget(name_lbl, row, col * 3)
                 self.vol_panel_grid.addWidget(bar, row, col * 3 + 1)
                 self.vol_panel_grid.addWidget(pct_lbl, row, col * 3 + 2)
+                self._vol_panel_cells.append(
+                    {"name": name_lbl, "bar": bar, "pct": pct_lbl,
+                     "_st": None, "_colors": None})
+            for idx, cell in enumerate(self._vol_panel_cells):
+                visible = idx < len(cells)
+                cell["name"].setVisible(visible)
+                cell["bar"].setVisible(visible)
+                cell["pct"].setVisible(visible)
+                if not visible:
+                    continue
+                nm, st, pc = cells[idx]
+                if cell["name"].text() != nm:
+                    cell["name"].setText(nm)
+                    cell["name"].setToolTip(nm)
+                if cell["_colors"] != (accent, dark):
+                    cell["_colors"] = (accent, dark)
+                    cell["bar"].apply_colors(accent, dark)
+                cell["bar"].setValue(pc)
+                cell["bar"].setFlowing(False)
+                txt = "完成" if st == "done" else (f"{pc}%" if st != "waiting" else "—")
+                if cell["pct"].text() != txt:
+                    cell["pct"].setText(txt)
+                if cell["_st"] != st:
+                    cell["_st"] = st
+                    cell["pct"].setProperty("volState", st)
+                    _repolish(cell["pct"])
         except Exception:  # noqa: BLE001 - 面板展示异常绝不影响下载主流程
             self.vol_panel.setVisible(False)
 
@@ -758,7 +817,9 @@ class QueueView(QWidget):
         self._runners.pop(task_id, None)
 
     def _on_progress(self, task_id: str, progress: int) -> None:
-        self.store.queue_update(task_id, {"progress": progress})
+        # 高频进度只改内存不写盘（分卷导出可达上千次回调）；任务终态由
+        # _on_finished / _on_failed / _on_cancelled 统一落盘。
+        self.store.queue_update(task_id, {"progress": progress}, save=False)
         self.refresh()
 
     def _on_volume_progress(self, task_id: str, vols) -> None:
@@ -766,7 +827,8 @@ class QueueView(QWidget):
         task = self.store.queue_find(task_id) or {}
         extra = dict(task.get("extra") or {})
         extra["volumes_progress"] = list(vols or [])
-        self.store.queue_update(task_id, {"extra": extra})
+        # 同样不写盘：卷进度刷新极高，落盘交给任务终态。
+        self.store.queue_update(task_id, {"extra": extra}, save=False)
         # 不在这里 refresh：紧随其后的 _on_progress 会统一刷新，避免双刷闪烁。
         # 若进度值与上次相同（_on_progress 已刷过），卡片直接读新 extra 即可。
 

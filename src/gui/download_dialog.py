@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict
 
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QPixmap, QImage
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
@@ -30,6 +30,181 @@ from .i18n import tr
 # while thread is still running"），且第二次关闭对话框才触发——正是用户反馈的
 # 「第一次关不退出、第二次关就退出」根因。用全局集合持有引用直到线程自然结束。
 _orphan_catalog_workers = set()
+# 封面超分线程同样需要全局持引用，避免对话框关闭时销毁运行中的线程导致 abort
+_orphan_cover_hd_workers = set()
+# 头图卡封面加载线程：与书卡同理，全局持有引用直到线程自然结束，
+# 避免弹窗关闭后运行中的 QThread 被销毁导致进程 abort。
+_orphan_hero_loaders = set()
+
+
+def _release_hero_loader(loader: "QThread") -> None:
+    _orphan_hero_loaders.discard(loader)
+    try:
+        loader.deleteLater()
+    except RuntimeError:  # noqa: BLE001
+        pass
+
+
+class _HeroCoverLoader(QThread):
+    """头图卡封面异步加载（与搜索结果书卡同一套通道，失败静默回退首字）。
+
+    通道优先级与 BookCard.CoverLoader 一致：
+    1. 文库8 App API 专用二进制接口 / Bangumi 官方大图（按 aid）；
+    2. 普通封面 URL（走 cover_helper 智能入口，裸传会被 CDN 403）。
+    """
+
+    loaded = Signal(QImage)
+    # 原始封面字节：下载弹窗「封面清晰化」直接复用这份图，不再重复联网取图。
+    cover_bytes = Signal(bytes)
+
+    def __init__(self, url: str, app_aid: str = "", title: str = "") -> None:
+        super().__init__()
+        self.url = str(url or "")
+        self.app_aid = str(app_aid or "").strip()
+        self.title = str(title or "")
+        self.raw_bytes = b""
+        _orphan_hero_loaders.add(self)
+        self.finished.connect(lambda l=self: _release_hero_loader(l))
+
+    def run(self) -> None:
+        try:
+            img = QImage()
+            raw_bytes = b""
+            if self.app_aid:
+                # 文库8：官方大图优先，未命中再走 App API 二进制接口
+                try:
+                    from .wenku8_core.wenku8_official_cover import fetch_official_cover
+                    official = fetch_official_cover(self.app_aid, self.title)
+                    if official:
+                        raw_bytes = official
+                        img = QImage.fromData(official)
+                except Exception:  # noqa: BLE001
+                    pass
+                if img.isNull():
+                    from .wenku8_core.wenku8_app_api import fetch_cover_data
+                    raw_bytes = fetch_cover_data(self.app_aid) or b""
+                    img = QImage.fromData(raw_bytes) if raw_bytes else QImage()
+            elif self.url:
+                from .cover_helper import fetch_cover_smart
+                raw_bytes = fetch_cover_smart(self.url, self.title) or b""
+                img = QImage.fromData(raw_bytes) if raw_bytes else QImage()
+            if not img.isNull():
+                self.raw_bytes = raw_bytes
+                if raw_bytes:
+                    self.cover_bytes.emit(raw_bytes)
+                self.loaded.emit(img)
+        except Exception:  # noqa: BLE001 - 封面失败不影响下载弹窗主体
+            pass
+
+
+def _release_cover_hd_worker(worker: "_CoverHDWorker") -> None:
+    _orphan_cover_hd_workers.discard(worker)
+    try:
+        worker.deleteLater()
+    except RuntimeError:  # noqa: BLE001
+        pass
+
+
+class _CoverHDWorker(QThread):
+    """封面高清化后台：以图搜图API / 下载URL图 / AI超分，均不阻塞 UI。"""
+
+    done = Signal(str, str)     # (结果本地路径, 状态文案)；路径空=失败
+    progress = Signal(int)      # 下载/超分进度 0-100
+    status = Signal(str)        # 过程提示
+
+    def __init__(self, mode: str, payload: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.mode = mode        # api_search / url / upscale
+        self.payload = payload
+        _orphan_cover_hd_workers.add(self)
+        self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
+
+    def run(self) -> None:
+        try:
+            from . import cover_hd
+            if self.mode == "upscale":
+                self.status.emit("正在准备超分工具（首次需下载约 43MB）…")
+                out = cover_hd.upscale(
+                    self.payload,
+                    progress_cb=lambda p: self.progress.emit(p),
+                )
+                if out and os.path.isfile(out):
+                    self.done.emit(out, "AI 超分完成")
+                else:
+                    self.done.emit("", "超分失败：需 Vulkan 支持或下载失败，已保留原图")
+            elif self.mode == "url":
+                self.status.emit("正在下载高清图…")
+                data = cover_hd.download_image(self.payload)
+                path = cover_hd.save_bytes_as_cover(data, "pasted_url")
+                self.done.emit(path, "已获取图片" if path else "下载失败：请检查地址")
+            elif self.mode == "api_search":
+                # payload = api_key；用当前书的封面小图去搜（路径由调用方塞进属性）
+                src = getattr(self, "src_cover", "")
+                self.status.emit("正在以图搜图…")
+                cands = cover_hd.search_with_api(src, self.payload)
+                if cands:
+                    best = max(cands, key=lambda x: x.get("similarity", 0))
+                    data = cover_hd.download_image(best.get("url", ""))
+                    path = cover_hd.save_bytes_as_cover(data, "reverse")
+                    self.done.emit(path, "以图搜图命中" if path else "命中但下载失败")
+                else:
+                    self.done.emit("", "未搜到结果，请用浏览器方式")
+        except Exception:  # noqa: BLE001
+            self.done.emit("", "处理失败，已保留原图")
+        finally:
+            self.progress.emit(100)
+
+
+class _BookCoverEnhanceWorker(QThread):
+    """一键清晰化「本书自带封面」：无需用户导入任何图片。
+
+    流程：复用弹窗头图线程已缓存的原图（或兜底重新取一次）→
+    已是官方大图则直接采用 → 否则本地 AI 超分 → 结果设为本次 EPUB 封面。
+    任何失败都保留原封面并吞掉异常，绝不阻断下载。
+    """
+
+    done = Signal(str, str)     # (结果路径, 状态文案)；路径空=失败
+    progress = Signal(int)
+    status = Signal(str)
+
+    def __init__(self, book: Dict[str, Any], source_path: str = "",
+                 parent=None) -> None:
+        super().__init__(parent)
+        self.book = dict(book or {})
+        self.source_path = str(source_path or "")
+        _orphan_cover_hd_workers.add(self)
+        self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
+
+    def run(self) -> None:
+        try:
+            from . import cover_hd
+            src = self.source_path
+            if not (src and os.path.isfile(src)):
+                self.status.emit("正在读取本书封面…")
+                data = cover_hd.book_cover_bytes(self.book)
+                src = cover_hd.save_bytes_as_cover(
+                    data, f"book_{self.book.get('id', '')}")
+            if not (src and os.path.isfile(src)):
+                self.done.emit("", "未能读取本书封面，请稍后重试或用更多方式")
+                return
+            if cover_hd.is_hd_image(src):
+                # 头图线程已经拿到官方大图（≥300×420），直接用，不盲目放大。
+                self.done.emit(src, "已获取到官方高清封面，无需清晰化")
+                return
+            if not cover_hd.supported():
+                self.done.emit(src, "当前系统不支持 AI 清晰化，已保留本书原封面")
+                return
+            self.status.emit("正在 AI 清晰化本书封面…")
+            out = cover_hd.upscale(
+                src, progress_cb=lambda p: self.progress.emit(p))
+            if out and os.path.isfile(out):
+                self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
+            else:
+                self.done.emit(src, "清晰化失败，已保留原封面（需 Windows + Vulkan）")
+        except Exception:  # noqa: BLE001
+            self.done.emit("", "处理失败，已保留原封面")
+        finally:
+            self.progress.emit(100)
 
 
 def _release_catalog_worker(worker: "_Wenku8CatalogWorker") -> None:
@@ -130,6 +305,11 @@ class DownloadDialog(QDialog):
         cover.setFixedSize(44, 60)
         cover.setAlignment(Qt.AlignCenter)
         hero_lay.addWidget(cover)
+        # 异步加载真实封面：与搜索结果书卡同一通道，失败保留首字占位。
+        # 这样下载弹窗顶部头图卡与书卡封面一致，不再是纯文字占位符。
+        self._hero_cover = cover
+        self._hero_cover_loader = None
+        self._start_hero_cover(book, str(title or ""))
         hero_info = QVBoxLayout()
         hero_info.setSpacing(5)
         name_lbl = QLabel(tr("dlg.book", title=title))
@@ -256,6 +436,112 @@ class DownloadDialog(QDialog):
             g_lay.addWidget(clear_btn)
             lay.addWidget(grp)
             self._official_group = grp
+
+        # ===== 封面高清化（文库8：Bangumi 严格匹配常失败，给用户自助通道）=====
+        self._hd_group = None
+        self.hd_cover_path = ""          # 本次下载用的清晰化封面本地路径
+        self.hd_source_path = ""         # 本书自带封面原图（头图线程缓存，供一键清晰化）
+        self._hd_source_is_hd = False
+        self.hd_cover_preview = None
+        self.hd_status_label = None
+        self.hd_url_edit = None
+        self.hd_progress = None
+        self._hd_worker = None       # 正在运行的清晰化线程，关闭弹窗时安全断连
+        if str(book.get("source", "") or "") == "wenku8":
+            from . import cover_hd as _chd
+            grp = QGroupBox(tr("dlg.hd_group"))
+            g_lay = QVBoxLayout(grp)
+            g_lay.setSpacing(8)
+            hint = QLabel(tr("dlg.hd_hint"))
+            hint.setWordWrap(True)
+            hint.setStyleSheet("color: #888;")
+            g_lay.addWidget(hint)
+
+            # ---- 主视觉区：预览 + 状态/进度 横向排列，节省高度 ----
+            prev_row = QHBoxLayout()
+            prev_row.setSpacing(12)
+            self.hd_cover_preview = QLabel(tr("dlg.hd_none_short"))
+            self.hd_cover_preview.setObjectName("hdCoverPreview")
+            self.hd_cover_preview.setAlignment(Qt.AlignCenter)
+            self.hd_cover_preview.setWordWrap(True)
+            self.hd_cover_preview.setFixedSize(96, 132)
+            self.hd_cover_preview.setStyleSheet(
+                "border: 1px solid #555; border-radius: 6px; background: #222; color: #888;")
+            prev_row.addWidget(self.hd_cover_preview, 0, Qt.AlignTop)
+            info_col = QVBoxLayout()
+            info_col.setSpacing(6)
+            self.hd_status_label = QLabel(tr("dlg.hd_none"))
+            self.hd_status_label.setStyleSheet("color: #c9c9d4;")
+            self.hd_status_label.setWordWrap(True)
+            info_col.addWidget(self.hd_status_label)
+            self.hd_progress = QLabel("")
+            self.hd_progress.setStyleSheet("color: #4da3ff; font-weight: 600;")
+            info_col.addWidget(self.hd_progress)
+            info_col.addStretch(1)
+            prev_row.addLayout(info_col, 1)
+            g_lay.addLayout(prev_row)
+
+            # ---- 主操作：直接清晰化本书自带封面（强调按钮）----
+            # 用户不需要导入任何图片：头图加载线程已缓存本书原图，点一下即可。
+            enhance_btn = QPushButton(tr("dlg.hd_enhance"))
+            enhance_btn.setProperty("accent", "true")
+            enhance_btn.setToolTip(tr("dlg.hd_enhance_tip"))
+            enhance_btn.clicked.connect(self._hd_enhance_current)
+            g_lay.addWidget(enhance_btn)
+
+            # ---- 次要方式：折叠在「更多方式」里，弱化以保持主次分明 ----
+            more_toggle = QPushButton(tr("dlg.hd_more"))
+            more_toggle.setObjectName("hdMoreToggle")
+            more_toggle.setCheckable(True)
+            more_toggle.setChecked(False)
+            more_toggle.clicked.connect(self._hd_toggle_more)
+            g_lay.addWidget(more_toggle)
+
+            self._hd_more_widget = QWidget()
+            more_lay = QVBoxLayout(self._hd_more_widget)
+            more_lay.setContentsMargins(0, 0, 0, 0)
+            more_lay.setSpacing(7)
+            self._hd_more_widget.setVisible(False)
+
+            # URL 行
+            row_url = QHBoxLayout()
+            self.hd_url_edit = QLineEdit()
+            self.hd_url_edit.setPlaceholderText(tr("dlg.hd_url_ph"))
+            row_url.addWidget(self.hd_url_edit, 1)
+            url_btn = QPushButton(tr("dlg.hd_get_url"))
+            url_btn.clicked.connect(self._hd_from_url)
+            row_url.addWidget(url_btn)
+            more_lay.addLayout(row_url)
+
+            # 识图引擎 + 打开浏览器（次要，放第二行）
+            row_rev = QHBoxLayout()
+            row_rev.addWidget(QLabel(tr("dlg.hd_engine")))
+            self.hd_engine_combo = QComboBox()
+            for key, (label, _url) in _chd.REVERSE_ENGINES.items():
+                self.hd_engine_combo.addItem(label, key)
+            row_rev.addWidget(self.hd_engine_combo, 1)
+            rev_btn = QPushButton(tr("dlg.hd_reverse"))
+            rev_btn.clicked.connect(self._hd_open_reverse)
+            row_rev.addWidget(rev_btn)
+            more_lay.addLayout(row_rev)
+
+            # 辅助：仅选本地图（不超分）/ 手动超分 / 清除
+            row_tools = QHBoxLayout()
+            pick_btn = QPushButton(tr("dlg.hd_pick"))
+            pick_btn.clicked.connect(self._hd_pick_local)
+            row_tools.addWidget(pick_btn)
+            up_btn = QPushButton(tr("dlg.hd_upscale"))
+            up_btn.clicked.connect(self._hd_upscale)
+            row_tools.addWidget(up_btn)
+            clear_btn = QPushButton(tr("dlg.hd_clear"))
+            clear_btn.clicked.connect(self._hd_clear)
+            row_tools.addWidget(clear_btn)
+            more_lay.addLayout(row_tools)
+
+            g_lay.addWidget(self._hd_more_widget)
+
+            lay.addWidget(grp)
+            self._hd_group = grp
 
         # 分区标题：EPUB 排版
         lay.addWidget(self._section_title("✨", "EPUB 排版", "仅 EPUB 生效"))
@@ -466,6 +752,13 @@ class DownloadDialog(QDialog):
                 color: #fff; font-weight: 600; border: none;
                 border-radius: 8px; padding: 9px 20px;
             }
+            /* 封面高清化：次要方式折叠按钮，轻量、不抢主操作 */
+            QPushButton#hdMoreToggle {
+                background: transparent; color: #9b8fc4;
+                border: none; text-align: left; padding: 4px 0;
+                font-size: 12px;
+            }
+            QPushButton#hdMoreToggle:hover { color: #c4b5e8; }
         """)
 
     # ---------- 分卷导出（仅文库8） ----------
@@ -591,6 +884,31 @@ class DownloadDialog(QDialog):
         # 可能仍在运行的 QThread（会 abort 整个进程，且表现为第二次关闭才崩）。
         # 只断开回连到本对话框的信号、请求中断，并给一点时间自然结束；
         # 线程对象的回收统一交给 _orphan_catalog_workers + finished 自释放钩子。
+        # 头图卡封面加载线程：只断开回连本对话框的信号，线程对象交给
+        # _orphan_hero_loaders + finished 自释放钩子，绝不手动 deleteLater。
+        hero_loader = getattr(self, "_hero_cover_loader", None)
+        self._hero_cover_loader = None
+        if hero_loader is not None:
+            for sig in (getattr(hero_loader, "loaded", None),
+                        getattr(hero_loader, "cover_bytes", None)):
+                if sig is None:
+                    continue
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):  # noqa: BLE001
+                    pass
+        hd_worker = getattr(self, "_hd_worker", None)
+        self._hd_worker = None
+        if hd_worker is not None:
+            for sig in (getattr(hd_worker, "done", None),
+                        getattr(hd_worker, "status", None),
+                        getattr(hd_worker, "progress", None)):
+                if sig is None:
+                    continue
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):  # noqa: BLE001
+                    pass
         worker = getattr(self, "_volume_worker", None)
         self._volume_worker = None
         if worker is not None:
@@ -688,6 +1006,43 @@ class DownloadDialog(QDialog):
         self.tail_mode_combo.setEnabled(on)
         self.tail_fixed_combo.setEnabled(on and fixed)
 
+    def _start_hero_cover(self, book: Dict[str, Any], title: str) -> None:
+        """异步加载头图卡封面（与书卡封面通道一致）。
+
+        文库8 只给 id 没给 cover 时，按 aid 走 App API 专用接口；
+        其它书源走 book 带的 cover URL（cover_helper 智能入口）。
+        """
+        cover_url = str(book.get("cover", "") or "")
+        cover_aid = str(book.get("cover_aid", "") or "").strip()
+        src = str(book.get("source", "") or "")
+        if not cover_aid and not cover_url and src == "wenku8" \
+                and str(book.get("id", "")).isdigit():
+            cover_aid = str(book["id"])
+        if not (cover_aid or cover_url):
+            return
+        try:
+            loader = _HeroCoverLoader(cover_url, app_aid=cover_aid, title=title)
+            loader.loaded.connect(self._on_hero_cover_loaded)
+            # 同一份原始封面字节交给「封面清晰化」，避免二次联网取图。
+            loader.cover_bytes.connect(self._on_hero_cover_bytes)
+            loader.start()
+            self._hero_cover_loader = loader
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_hero_cover_loaded(self, img: QImage) -> None:
+        """封面到达：缩放填入头图位并清除首字文本。空图保持占位不变。"""
+        if img.isNull():
+            return
+        label = getattr(self, "_hero_cover", None)
+        if label is None:
+            return
+        pixmap = QPixmap.fromImage(img).scaled(
+            44, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        if not pixmap.isNull():
+            label.setText("")  # 去掉书名首字，改用真实封面
+            label.setPixmap(pixmap)
+
     def _refresh_cover_preview(self) -> None:
         """按当前选中/已记住的封面路径刷新预览图。"""
         if self.official_cover_preview is None:
@@ -737,6 +1092,148 @@ class DownloadDialog(QDialog):
             self.official_cover_label.setText(tr("dlg.official_cover_none"))
         self._refresh_cover_preview()
         self._official_cleared = True
+
+    # ---------- 封面清晰化 ----------
+    def _set_hd_preview(self, path: str, fallback_text: str = "") -> None:
+        """刷新封面预览；无有效图片时恢复文字占位（先清 pixmap 避免残留）。"""
+        label = getattr(self, "hd_cover_preview", None)
+        if label is None:
+            return
+        if path and os.path.isfile(path):
+            pixmap = QPixmap(path)
+            if not pixmap.isNull():
+                scaled = pixmap.scaled(
+                    max(80, label.width() - 8), 142,
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                label.setText("")
+                label.setPixmap(scaled)
+                return
+        label.setPixmap(QPixmap())
+        label.setText(fallback_text or tr("dlg.hd_none_short"))
+
+    def _hd_set_result(self, path: str, message: str = "") -> None:
+        """统一处理清晰化结果：更新路径 + 预览 + 状态。"""
+        if path and os.path.isfile(path):
+            self.hd_cover_path = path
+            self._set_hd_preview(path)
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(message or tr("dlg.hd_ok"))
+        else:
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(message or tr("dlg.hd_fail"))
+
+    def _on_hero_cover_bytes(self, data: bytes) -> None:
+        """头图线程拿到本书封面原图：缓存下来供「一键清晰化」直接复用。
+
+        这是本功能的核心——清晰化的对象是**本书自带封面**，不是用户导入图。
+        """
+        if not data:
+            return
+        from . import cover_hd as _chd
+        if not _chd.is_image_data(data):
+            return
+        src = _chd.save_bytes_as_cover(
+            data, f"book_{self.book.get('id', '')}")
+        if not src:
+            return
+        self.hd_source_path = src
+        self._hd_source_is_hd = _chd.is_hd_image(src)
+        self._set_hd_preview(src)
+        if self.hd_status_label is not None and not self.hd_cover_path:
+            self.hd_status_label.setText(
+                tr("dlg.hd_source_hd") if self._hd_source_is_hd
+                else tr("dlg.hd_source_ready"))
+
+    def _hd_enhance_current(self) -> None:
+        """一键清晰化本书自带封面（无需用户导入任何图片）。"""
+        if self.hd_status_label is not None:
+            self.hd_status_label.setText(tr("dlg.hd_enhancing"))
+        if self.hd_progress is not None:
+            self.hd_progress.setText("0%")
+        worker = _BookCoverEnhanceWorker(self.book, self.hd_source_path)
+        self._hd_start_worker(worker)
+
+    def _hd_start_worker(self, worker) -> None:
+        # 上一个线程对象由全局集合持有直到自然结束，这里只断开 UI 回连。
+        old = getattr(self, "_hd_worker", None)
+        if old is not None:
+            for sig in (getattr(old, "done", None), getattr(old, "status", None),
+                        getattr(old, "progress", None)):
+                if sig is None:
+                    continue
+                try:
+                    sig.disconnect()
+                except (RuntimeError, TypeError):  # noqa: BLE001
+                    pass
+        self._hd_worker = worker
+        worker.done.connect(self._hd_set_result)
+        worker.status.connect(
+            lambda s: self.hd_status_label.setText(s) if self.hd_status_label else None)
+        worker.progress.connect(
+            lambda p: self.hd_progress.setText(f"{p}%") if self.hd_progress else None)
+        worker.start()
+
+    def _hd_toggle_more(self, checked: bool = False) -> None:
+        """展开/收起次要方式（URL、识图、辅助按钮）。
+
+        用按钮的 checked 状态而非 isVisible 判断：对话框尚未 show 时
+        isVisible 恒为 False，会导致二次点击状态错乱。
+        """
+        widget = getattr(self, "_hd_more_widget", None)
+        if widget is not None:
+            widget.setVisible(bool(checked))
+
+    def _hd_open_reverse(self) -> None:
+        """在浏览器打开以图搜图引擎页，用户上传小封面找原图。"""
+        from . import cover_hd as _chd
+        engine = str(self.hd_engine_combo.currentData() or "saucenao")
+        ok = _chd.open_reverse_engine(engine)
+        if self.hd_status_label is not None:
+            self.hd_status_label.setText(
+                tr("dlg.hd_browser_ok") if ok else tr("dlg.hd_browser_fail"))
+
+    def _hd_from_url(self) -> None:
+        url = self.hd_url_edit.text().strip() if self.hd_url_edit else ""
+        if not url.startswith(("http://", "https://")):
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(tr("dlg.hd_url_bad"))
+            return
+        w = _CoverHDWorker("url", url)
+        self._hd_start_worker(w)
+
+    def _hd_pick_local(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, tr("dlg.hd_pick_title"), "",
+            "图片文件 (*.jpg *.jpeg *.png *.webp *.bmp);;所有文件 (*.*)")
+        if not path:
+            return
+        self._hd_set_result(path, tr("dlg.hd_ok"))
+
+    def _hd_upscale(self) -> None:
+        """对当前选中的高清图做 AI 超分；没选则提示先用其它方式取图。"""
+        from . import cover_hd as _chd
+        src = self.hd_cover_path
+        if not src or not os.path.isfile(src):
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(tr("dlg.hd_need_src"))
+            return
+        if not _chd.supported():
+            if self.hd_status_label is not None:
+                self.hd_status_label.setText(tr("dlg.hd_unsupported"))
+            return
+        w = _CoverHDWorker("upscale", src)
+        self._hd_start_worker(w)
+
+    def _hd_clear(self) -> None:
+        """清除清晰化结果，回到本书默认封面；原图仍保留可供再次清晰化。"""
+        self.hd_cover_path = ""
+        self._set_hd_preview(self.hd_source_path, tr("dlg.hd_none_short"))
+        if self.hd_status_label is not None:
+            self.hd_status_label.setText(tr("dlg.hd_none"))
+        if self.hd_url_edit is not None:
+            self.hd_url_edit.clear()
+        if self.hd_progress is not None:
+            self.hd_progress.setText("")
 
     # ---------- 预览与输出 ----------
     def _update_preview(self) -> None:
@@ -791,6 +1288,10 @@ class DownloadDialog(QDialog):
             else:
                 opts["volume_mode"] = MODE_WHOLE
                 opts["selected_volumes"] = []
+
+        # 封面高清化（本次下载临时指定高清封面，透传给文库8内核）
+        if getattr(self, "_hd_group", None) is not None and self.hd_cover_path:
+            opts["hd_cover_path"] = self.hd_cover_path
 
         # 番茄官方信息修正（透传给内核写入覆盖表）
         if self._official_group is not None:
