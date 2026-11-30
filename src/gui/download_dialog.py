@@ -359,6 +359,12 @@ class DownloadDialog(QDialog):
                  hero_fixed: str = "", chapter_tail: bool = False,
                  tail_mode: str = "rotate", tail_fixed: str = "") -> None:
         super().__init__(parent)
+        # 兼容旧数据：七猫书（尤其书架/历史里的旧条目）常无 source 字段，
+        # 而下载内核本就把空 source 当作 qimao（见 qimao 插件 source 兜底）。
+        # 这里把空 source 规范化为 qimao，避免来源徽章显示成「书籍」、
+        # 七猫封面 AI 超分分组不创建；番茄/文库8已有显式 source 不受影响。
+        if not str(book.get("source", "") or "").strip():
+            book["source"] = "qimao"
         self.book = book
         self.setWindowTitle(tr("dlg.title"))
         self.setObjectName("downloadDialog")  # 局部美化样式锚点

@@ -84,6 +84,7 @@ def search_books(keyword: str, timeout: int = 10, tab: str = "0",
             "is_over": str(b.get("is_over", "0")) == "1",  # 是否完结
             "sub_title": sub,
             "characters": b.get("characters", ""),   # 主角
+            "source": "qimao",                       # 书源标识：供下载弹窗分组/内核选择识别
         }
         # 保留原始字段，供插件使用
         item["raw"] = b
@@ -139,6 +140,7 @@ def get_book_info(book_id: str, fallback: Optional[Dict[str, Any]] = None) -> Di
             "tags": tags,
             "img_url": book.get("image_link") or "",
             "degraded": False,
+            "source": "qimao",                       # 书源标识：供下载弹窗分组/内核选择识别
         }
     except Exception as exc:  # noqa: BLE001
         if fallback:
@@ -157,6 +159,7 @@ def get_book_info(book_id: str, fallback: Optional[Dict[str, Any]] = None) -> Di
                 "img_url": fallback.get("cover", ""),
                 "degraded": degraded,
                 "error": str(exc),
+                "source": "qimao",                   # 书源标识：详情失败降级路径也要保留
             }
         raise ApiError(f"获取书籍信息失败: {exc}") from exc
 

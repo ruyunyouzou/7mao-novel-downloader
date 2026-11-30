@@ -192,3 +192,79 @@ def test_qimao_plugin_ignores_missing_hd_file(tmp_path, monkeypatch):
     dl.download("888", str(tmp_path), fmt="epub", progress_cb=lambda p: None,
                 title="t", hd_cover_path=str(tmp_path / "not_exist.png"))
     assert captured.get("cover_bytes") == b""
+
+
+def test_qimao_group_shows_when_source_missing(qapp, monkeypatch):
+    """真实路径回归：搜索/详情入库的七猫书 source 可能为空，弹窗仍须显示 AI 超分分组。
+
+    截图《我和软萌女友的恋爱日常》即因此缺失分组——旧代码用严格
+    ``source == "qimao"`` 判断，空 source 匹配不上，分组根本不创建。
+    修复：数据层补齐 source，入口再把空值规范化为 qimao。
+    """
+    import gui.download_dialog as dd
+
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+    book = {"id": "888", "title": "我和软萌女友的恋爱日常"}  # 无 source，即搜索结果原样
+    dlg = dd.DownloadDialog(book)
+    try:
+        assert book.get("source") == "qimao", "空 source 应被规范化为 qimao"
+        assert getattr(dlg, "_qimao_hd_group", None) is not None, \
+            "七猫书即使缺 source 也必须显示封面 AI 超分分组"
+        assert getattr(dlg, "_hd_group", None) is None, "不应误显示文库8分组"
+        assert getattr(dlg, "fanqie_hd_btn", None) is None, "不应误显示番茄按钮"
+    finally:
+        dlg.close()
+
+
+def test_qimao_source_kept_for_other_sources(qapp, monkeypatch):
+    """兜底只针对空 source：番茄/文库8的显式 source 不能被改写成 qimao。"""
+    import gui.download_dialog as dd
+
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+    for src, expect_qimao in (("fanqie", False), ("wenku8", False), ("qimao", True)):
+        book = {"source": src, "id": "1", "title": "t"}
+        dlg = dd.DownloadDialog(book)
+        try:
+            assert book["source"] == src, f"{src} 不应被兜底改写"
+            assert (getattr(dlg, "_qimao_hd_group", None) is not None) == expect_qimao
+        finally:
+            dlg.close()
+
+
+def test_qimao_search_and_detail_carry_source(monkeypatch):
+    """数据层：七猫搜索结果与详情结果都必须带 source='qimao'。
+
+    这是本次 bug 的源头——两处返回都缺 source，导致下游弹窗把七猫书
+    当「未知书源」，分组与徽章都不显示。
+    """
+    import gui.api as api
+
+    class _Resp:
+        def __init__(self, data):
+            self._data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._data
+
+    # 搜索：接口返回一本 show_type=0 的真实书
+    search_data = {"data": {"books": [{
+        "id": "888", "original_title": "我和软萌女友的恋爱日常",
+        "original_author": "某作者", "show_type": "0", "image_link": "http://x/c.jpg",
+    }]}}
+    monkeypatch.setattr(api.requests, "get", lambda *a, **k: _Resp(search_data))
+    results = api.search_books("软萌女友")
+    assert results and results[0].get("source") == "qimao"
+
+    # 详情：接口返回 book.title
+    detail_data = {"data": {"book": {
+        "title": "我和软萌女友的恋爱日常", "author": "某作者",
+        "intro": "简介", "image_link": "http://x/c.jpg",
+    }}}
+    monkeypatch.setattr(api.requests, "get", lambda *a, **k: _Resp(detail_data))
+    info = api.get_book_info("888")
+    assert info.get("source") == "qimao"
