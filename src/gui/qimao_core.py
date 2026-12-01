@@ -628,6 +628,12 @@ def book_source_for(source_key: str = "") -> BookSource:
             return Wenku8BookSource()
         except Exception:  # noqa: BLE001
             pass
+    if key == "bilinovel":
+        try:
+            from gui.bili_core import BiliBookSource
+            return BiliBookSource()
+        except Exception:  # noqa: BLE001
+            pass
     return QimaoBookSource()
 
 

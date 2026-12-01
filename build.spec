@@ -30,6 +30,8 @@ datas = [
     ("update-manifest.json", "."),
     # 文库8全站目录（mojimoon/wenku8, MIT）：全站别名搜索的地基
     ("src/gui/wenku8_core/data", "gui/wenku8_core/data"),
+    # 哔哩内核混淆字体映射资源（bestnite 的 read.ttf / MI LANTING.ttf）
+    ("src/gui/bili_core/fonts", "gui/bili_core/fonts"),
 ]
 
 # 三方库数据（ebooklib 的模板等）
