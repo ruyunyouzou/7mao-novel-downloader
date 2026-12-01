@@ -9,9 +9,23 @@ from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QFrame, QSizePolicy
 
-from .style import BG_TOP, BORDER_LIGHT, TEXT_DIM, TEXT, ACCENT, ACCENT_HOVER, ACCENT_DARK
+from .style import BG_TOP, BORDER_LIGHT, TEXT_DIM, TEXT, ACCENT, ACCENT_HOVER, ACCENT_DARK, SUCCESS
 from .version import VERSION_LABEL
 from .i18n import tr, manager as i18n_manager
+
+
+# ── 紫罗兰永恒花园点缀色（仅标题栏三个状态入口的样式表使用，不触碰任何功能/文案）──
+# 薇尔莉特的紫罗兰花、烫金信笺、绿宝石眼眸三种标志性元素
+VE_VIOLET = "#7B4FA8"          # 紫罗兰主色
+VE_VIOLET_DEEP = "#4A2D6B"     # 深紫罗兰
+VE_VIOLET_DARKER = "#3A2352"   # 更深（浅色主题底字）
+VE_VIOLET_LIGHT = "#B39DDB"    # 淡紫
+VE_GOLD = "#D4AF37"            # 烫金
+VE_GOLD_LIGHT = "#F0D98C"      # 亮金（高光/描边）
+VE_GOLD_DARK = "#9A7B2E"       # 暗金（浅色主题描边）
+VE_EMERALD = "#4FB3A0"         # 宝石绿（眼眸，深色主题生效态）
+VE_EMERALD_DEEP = "#2E7D6B"    # 深宝石绿（浅色主题生效态）
+VE_CREAM = "#FFF8E7"           # 信纸奶油白
 
 
 # 分组标题可使用的原神国徽（8 个循环分配给各功能分组）
@@ -168,35 +182,18 @@ class TitleBar(QWidget):
         # logo 与应用名已移至左侧导航栏；左侧放账号入口
         self.account_btn = QPushButton("登录")
         self.account_btn.setToolTip(tr("titlebar.account_tip"))
-        self.account_btn.setStyleSheet(f"""
-            QPushButton {{ background-color: {ACCENT}; color: #1a1a1a; border: none;
-                           border-radius: 8px; padding: 6px 14px; font-size: 12px; font-weight: bold; }}
-            QPushButton:hover {{ background-color: {ACCENT_HOVER}; }}
-        """)
         self.account_btn.clicked.connect(self.account_clicked.emit)
         layout.addWidget(self.account_btn)
 
         # 文库8登录入口（紧邻账号按钮，点击弹 Cookie 登录对话框）
         self.wenku8_btn = QPushButton(tr("titlebar.wenku8_login"))
         self.wenku8_btn.setToolTip(tr("titlebar.wenku8_tip"))
-        self.wenku8_btn.setStyleSheet(f"""
-            QPushButton {{ background-color: transparent; color: {ACCENT};
-                           border: 1px solid {ACCENT}; border-radius: 8px;
-                           padding: 5px 12px; font-size: 12px; font-weight: bold; }}
-            QPushButton:hover {{ background-color: {ACCENT}; color: #1a1a1a; }}
-        """)
         self.wenku8_btn.clicked.connect(self.wenku8_clicked.emit)
         layout.addWidget(self.wenku8_btn)
 
         # 哔哩轻小说验证入口（内嵌浏览器过一次验证码，之后搜索免验证）
         self.bili_btn = QPushButton(tr("titlebar.bili_verify"))
         self.bili_btn.setToolTip(tr("titlebar.bili_tip"))
-        self.bili_btn.setStyleSheet(f"""
-            QPushButton {{ background-color: transparent; color: {ACCENT};
-                           border: 1px solid {ACCENT}; border-radius: 8px;
-                           padding: 5px 12px; font-size: 12px; font-weight: bold; }}
-            QPushButton:hover {{ background-color: {ACCENT}; color: #1a1a1a; }}
-        """)
         self.bili_btn.clicked.connect(self.bili_clicked.emit)
         layout.addWidget(self.bili_btn)
 
@@ -237,6 +234,71 @@ class TitleBar(QWidget):
             btn.clicked.connect(slot)
             layout.addWidget(btn)
 
+        # 三个状态入口的样式集中管理（账号 / 文库8 / 哔哩）
+        self._style_status_buttons()
+
+    # ------------------------------------------------------------------ 状态按钮样式（仅外观）
+
+    def _style_status_buttons(self) -> None:
+        """账号 / 文库8 / 哔哩三个状态入口：紫罗兰永恒花园主题（仅外观）。
+
+        三种标志性元素：
+        - 紫罗兰花：紫罗兰渐变主色；
+        - 烫金信笺：金色细描边 + 顶部金高光；
+        - 绿宝石眼眸：「已登录 / 已验证」生效态切为宝石绿。
+
+        只设置样式表，不触碰文案、信号与点击行为；生效态判断完全沿用原来的
+        按钮文字匹配（「已登录 / 已验证」及英文 Logged / Verified）。
+        """
+        dark = self._dark
+        violet = VE_VIOLET
+        violet_deep = VE_VIOLET_DEEP if dark else VE_VIOLET_DARKER
+        gold = VE_GOLD_LIGHT if dark else VE_GOLD
+        gold_edge = VE_GOLD if dark else VE_GOLD_DARK
+        gem = VE_EMERALD if dark else VE_EMERALD_DEEP
+        fg_on_solid = VE_CREAM
+
+        # 账号：紫罗兰渐变实心胶囊 + 烫金描边 + 奶油白字（登录 / 昵称）
+        account_bg = (
+            f"qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 {VE_VIOLET_LIGHT}, stop:0.5 {violet}, stop:1 {violet_deep})"
+        )
+        account_hover = (
+            f"qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 {gold}, stop:0.5 {VE_VIOLET_LIGHT}, stop:1 {violet})"
+        )
+        self.account_btn.setStyleSheet(f"""
+            QPushButton {{ background: {account_bg}; color: {fg_on_solid};
+                           border: 1px solid {gold_edge}; border-radius: 14px;
+                           padding: 6px 15px; font-size: 12px; font-weight: 700; }}
+            QPushButton:hover {{ background: {account_hover}; border-color: {gold}; }}
+        """)
+
+        # 文库8 / 哔哩：未登录未验证用紫罗兰待办态，已登录已验证用宝石绿生效态
+        for btn, active_text in (
+            (self.wenku8_btn, "已登录"),
+            (self.bili_btn, "已验证"),
+        ):
+            label = str(btn.text() or "")
+            is_active = active_text in label or "Logged" in label or "Verified" in label
+            if is_active:
+                # 绿宝石眼眸生效态：淡紫罗兰底 + 宝石绿字 / 金边
+                bg = "rgba(79, 179, 160, 0.16)" if dark else "#e6f4f0"
+                fg, border = gem, gold_edge
+                hov = "rgba(79, 179, 160, 0.28)" if dark else "#cfe9e1"
+            else:
+                # 紫罗兰待办态：淡紫底 + 紫字 + 金边
+                bg = "rgba(179, 157, 219, 0.14)" if dark else "#f3eefb"
+                fg, border = (VE_VIOLET_LIGHT if dark else violet_deep), gold_edge
+                hov = "rgba(179, 157, 219, 0.26)" if dark else "#e8def7"
+            btn.setStyleSheet(f"""
+                QPushButton {{ background-color: {bg}; color: {fg};
+                               border: 1px solid {border}; border-top: 2px solid {gold};
+                               border-radius: 14px; padding: 5px 13px;
+                               font-size: 12px; font-weight: 700; }}
+                QPushButton:hover {{ background-color: {hov}; border-color: {gold}; }}
+            """)
+
     def retranslate(self, *args) -> None:
         """界面语言切换后刷新标题栏文案。"""
         self.account_btn.setToolTip(tr("titlebar.account_tip"))
@@ -246,19 +308,23 @@ class TitleBar(QWidget):
         self.bili_btn.setToolTip(tr("titlebar.bili_tip"))
         self.theme_btn.setToolTip(tr("titlebar.theme_tip"))
         self.ver_label.setText(tr("titlebar.version", v=VERSION_LABEL))
+        self._style_status_buttons()
 
     def set_account_label(self, text: str) -> None:
         """根据是否已配置账号更新入口文案。"""
         self.account_btn.setText(text)
+        self._style_status_buttons()
 
     def set_wenku8_label(self, text: str) -> None:
         """根据文库8登录态更新入口文案（已登录/登录）。"""
         self.wenku8_btn.setText(text)
+        self._style_status_buttons()
 
     def set_bili_label(self, text: str) -> None:
         """根据哔哩验证态更新入口文案（已验证/验证）。"""
         self._bili_label = text
         self.bili_btn.setText(text)
+        self._style_status_buttons()
 
     def refresh_theme(self, dark: bool) -> None:
         """标题栏跟随深浅主题（自身内联样式表优先级高于全局 QSS）。"""
@@ -279,13 +345,8 @@ class TitleBar(QWidget):
             QPushButton:hover {{ background-color: {hover}; }}
         """)
         self.theme_btn.setText("☾" if dark else "☀")
-        accent = ACCENT if dark else ACCENT_DARK
-        self.wenku8_btn.setStyleSheet(f"""
-            QPushButton {{ background-color: transparent; color: {accent};
-                           border: 1px solid {accent}; border-radius: 8px;
-                           padding: 5px 12px; font-size: 12px; font-weight: bold; }}
-            QPushButton:hover {{ background-color: {accent}; color: #1a1a1a; }}
-        """)
+        # 三个状态入口随主题重绘（胶囊渐变 + 状态色，见统一方法）
+        self._style_status_buttons()
 
     def _toggle_theme(self) -> None:
         self._dark = not self._dark

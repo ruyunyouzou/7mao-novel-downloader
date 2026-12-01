@@ -28,10 +28,14 @@ class QimaoRealDownloader(DownloaderBase):
     priority = 100  # 高于示例插件的演示内核
     source_key = "qimao"
 
+    # 本内核只接管七猫书。历史上这里用「黑名单」（排除 fanqie/wenku8），
+    # 导致后来新增的哔哩 / 阅读书源 / 微信读书等来源全部被七猫内核以更高
+    # priority 抢走——拿七猫的 id 去查七猫接口，报「书籍信息获取失败」。
+    # 改为白名单：只认七猫或未标注来源（空值经 or 归一为 qimao），
+    # 其余任何显式来源（番茄/文库8/哔哩/legado/weread…）一律不接管。
     def supports(self, book_info):
-        # 未标注来源的书默认仍走七猫；显式标成其他书源（番茄/文库8）的不接管。
         src = str((book_info or {}).get("source", "") or "qimao").strip().lower()
-        return src not in ("fanqie", "wenku8")
+        return src in ("qimao", "七猫")
 
     def download(self, book_id, save_path, fmt="txt", progress_cb=None, **kwargs):
         title = kwargs.get("title", "") or ""

@@ -39,6 +39,26 @@ _NOVEL_RE = re.compile(r"/novel/(\d+)\.html")
 _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 
+# 搜索结果标题里，站点会把命中的关键词用 <em>/<b>/<span> 高亮标签包起来。
+# BeautifulSoup 的 get_text(" ", strip=True) 会在每个高亮片段之间插入空格，
+# 于是「从零开始」被拆成「从 零 开 始」或「从零开始 的异世界生活」。
+# 这里把「汉字/日文假名之间的空格」清掉，恢复原始书名；中英/中数之间的空格保留。
+_CJK = r"\u4e00-\u9fff\u3040-\u30ff"
+_CJK_SPACE_RE = re.compile(rf"([{_CJK}])\s+(?=[{_CJK}])")
+_WS_RE = re.compile(r"[ \t\f\v]+")
+
+
+def clean_cjk_spacing(text: str) -> str:
+    """清除 CJK 字符之间由高亮标签拼接产生的空格（纯函数，可离线测试）。"""
+    s = str(text or "")
+    # 反复替换直到稳定（处理「从 零 开 始」这类连续单字被拆开的情况）
+    prev = None
+    while prev != s:
+        prev = s
+        s = _CJK_SPACE_RE.sub(r"\1", s)
+    # 合并残留的连续空白为单个空格，去掉首尾
+    return _WS_RE.sub(" ", s).strip()
+
 
 class BiliSearchError(RuntimeError):
     """哔哩搜索失败（所有候选域名均不可用等）。"""
@@ -109,7 +129,11 @@ def parse_search_html(html: str, base_url: str = _SEARCH_URL) -> Tuple[List[Dict
         tag_nodes = a.select("div.book-cell > div.book-meta > div.book-meta-r > span > *")
         cover_node = a.select_one("div.book-cover > img")
 
-        title = title_node.get_text(" ", strip=True) if title_node else f"book_{book_id}"
+        # 站点把搜索关键词包在高亮标签里，get_text(" ") 会在片段间插空格，
+        # 导致「从零开始」显示成「从 零 开 始」。高亮标签边界本不该有空格，
+        # 故用无分隔符拼接（保留节点内部真实空格），再兜底清理 CJK 间空格。
+        title = (clean_cjk_spacing(title_node.get_text("", strip=False))
+                 if title_node else f"book_{book_id}")
         author = author_node.get_text(" ", strip=True) if author_node else ""
         intro = desc_node.get_text("\n", strip=True) if desc_node else ""
         tags = " ".join(x.get_text(" ", strip=True) for x in tag_nodes if x.get_text(strip=True))

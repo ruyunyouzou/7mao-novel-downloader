@@ -19,7 +19,7 @@ from .restore import (
 from .source import BiliBookSource, BiliError
 from .search import (
     BiliCaptchaError, BiliSearchError, is_captcha_page,
-    parse_search_html, search_bilinovel,
+    parse_search_html, search_bilinovel, clean_cjk_spacing,
 )
 from .web_search import (
     build_search_url, is_result_page, is_search_page, extract_results,
@@ -33,7 +33,7 @@ __all__ = [
     "extract_text", "clean_ad_nodes",
     "BiliBookSource", "BiliError",
     "BiliSearchError", "BiliCaptchaError", "is_captcha_page",
-    "parse_search_html", "search_bilinovel",
+    "parse_search_html", "search_bilinovel", "clean_cjk_spacing",
     "build_search_url", "is_result_page", "is_search_page", "extract_results",
     "next_page_url", "page_number_from_url", "is_verification_fresh",
 ]
