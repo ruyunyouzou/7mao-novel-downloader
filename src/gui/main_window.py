@@ -2526,7 +2526,7 @@ class MainWindow(QMainWindow):
             self._bili_search_hint(
                 "哔哩轻小说搜索需要先完成一次人工验证（站点有图片验证码）。"
                 "请点击窗口顶部「哔哩验证」按钮，在打开的浏览器里搜索任意关键词、"
-                "手动完成验证码；验证通过后本窗口会自动关闭，"
+                "手动完成验证码，看到搜索结果后点「我已完成验证」；"
                 "之后 30 分钟内直接在搜索框搜索即可，结果会显示在这里，不会弹窗。")
             return
 
@@ -2563,7 +2563,7 @@ class MainWindow(QMainWindow):
             self.refresh_btn.setEnabled(True)
             self._bili_search_hint(
                 "哔哩验证已过期，本次搜索未出结果。请点击窗口顶部「哔哩验证」按钮，"
-                "在浏览器里重新完成一次验证码，然后回到搜索框再搜一次即可。")
+                "在浏览器里完成验证码并点「我已完成验证」，然后回到搜索框再搜一次即可。")
 
         def _on_failed(msg):
             _cleanup()

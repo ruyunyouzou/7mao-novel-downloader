@@ -4,8 +4,11 @@
 站点对搜索加了真人图片验证码（通过后 30 分钟免验证）。参考文库8的做法：
 
 1. ``BiliVerifyDialog`` —— 可见的内嵌浏览器「验证」对话框（对标文库8官网登录）：
-   用户在软件里打开哔哩搜索页，手动过一次验证码；检测到结果页即视为验证成功，
-   验证态（jieqiSearchVerified_article / cf_clearance）留在共享 profile 里。
+   用户在软件里搜索任意关键词，手动过一次验证码。判定验证成功的**权威标志是
+   站点写入的验证 Cookie**（与文库8用 jieqiUserInfo 判登录同思路），而不是页面
+   里有没有书目卡片——首页同样有书卡，旧版据此判定导致「首页一加载就秒关并
+   误报已验证」。若 Cookie 名变化，用户也可在看到搜索结果后主动点
+   「我已完成验证」，此时严格校验当前页是搜索结果页且非验证码页才放行。
 2. ``BiliWebSearch`` —— 后台隐藏浏览器搜索（对标 Wenku8WebSearch）：
    复用同一共享 profile 的验证态，直接 load 搜索页并读取 HTML，解析结果回填；
    若页面仍是验证码页（验证过期），发 ``need_captcha`` 让用户重新验证。
@@ -127,20 +130,109 @@ class BiliWebSearch(QObject):
         self.finished.emit(results)
 
 
-class BiliVerifyDialog(QDialog):
-    """内嵌浏览器「验证」对话框：用户在软件里过一次验证码。
+# ---------------------------------------------------------------------------
+# 验证态判定（纯函数，可离线单测；与文库8 wenku8_browser_login 同构）
+# ---------------------------------------------------------------------------
 
-    打开哔哩搜索页；页面出现结果（不再是验证码页）即视为验证成功，
-    关闭对话框。验证态保留在共享 profile，供后台搜索复用。
+# Jieqi CMS 搜索验证 Cookie：真人通过验证码后写入，未验证时不存在。
+# 采用保守的精确名单，避免把站点其他 cookie 误当验证成功。
+_VERIFY_COOKIE_NAMES = (
+    "jieqisearchverified_article",
+    "jieqisearchverified",
+    "searchverified",
+    "search_verified",
+)
+
+
+def _qbytearray_to_str(raw) -> str:
+    try:
+        if isinstance(raw, str):
+            return raw
+        return bytes(raw).decode("utf-8", "ignore")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def cookie_name(cookie) -> str:
+    try:
+        return _qbytearray_to_str(cookie.name())
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def cookie_value(cookie) -> str:
+    try:
+        return _qbytearray_to_str(cookie.value())
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def cookie_domain(cookie) -> str:
+    try:
+        return str(cookie.domain() or "").lstrip(".").lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def host_of(base: str) -> str:
+    return str(base or "").split("//", 1)[-1].split("/", 1)[0].lower()
+
+
+def domain_matches(cookie_domain_str: str, base: str) -> bool:
+    d = str(cookie_domain_str or "").lstrip(".").lower()
+    host = host_of(base)
+    if not d or not host:
+        return False
+    return d == host or host.endswith("." + d) or d.endswith("." + host)
+
+
+def is_verify_cookie_name(name: str) -> bool:
+    return str(name or "").strip().lower() in _VERIFY_COOKIE_NAMES
+
+
+def is_verify_cookie(cookie) -> bool:
+    """是否是搜索验证通过的 Cookie（精确名单 + 非空值）。"""
+    return is_verify_cookie_name(cookie_name(cookie)) and bool(cookie_value(cookie).strip())
+
+
+def can_confirm_verify(url: str, html: str, cookie_found: bool = False) -> bool:
+    """能否确认验证通过。
+
+    两种情形之一才算数：
+      1. 站点写入了验证 Cookie（``cookie_found``）；
+      2. 真人确实在搜索页（``/search.html``）看到了结果页，且不是验证码页。
+
+    首页（``https://www.bilinovel.net/``）URL 不含 ``/search.html``，因此
+    「首页加载完成」绝不会被误判为验证通过——这正是旧版秒关误报的根因。
+    """
+    if cookie_found:
+        return True
+    if not bili_core.is_search_page(url):
+        return False
+    text = html or ""
+    return bili_core.is_result_page(text) and not bili_core.is_captcha_page(text)
+
+
+class BiliVerifyDialog(QDialog):
+    """软件内嵌浏览器人工验证（对齐文库8官网登录的 Cookie 判定模式）。
+
+    关键修正：绝不把「首页加载完成 / 页面里有书卡」当作验证成功。旧版用
+    ``extract_results`` 判定，而首页同样含 ``book-cell``，导致窗口秒关、
+    顶部误报「已验证」、验证码其实没过。现在只有两条确认路径：
+
+    1. Cookie 命中（``cookieAdded`` / ``document.cookie`` 兜底）→ 自动完成；
+    2. 真人在搜索页完成验证码、看到结果后主动点「我已完成验证」→ 严格校验
+       当前页是搜索结果页且非验证码页，才放行。
     """
 
-    verified = Signal()  # 验证成功（检测到结果页）
+    verified = Signal()  # 验证成功（Cookie 命中，或真人确认且校验通过）
 
     def __init__(self, base: str = "", parent=None) -> None:
         from PySide6.QtWebEngineWidgets import QWebEngineView
         super().__init__(parent)
         self.base = str(base or _BASE).rstrip("/")
         self._done = False
+        self._verify_cookie_found = False
         self.setWindowTitle("哔哩轻小说验证")
         self.setMinimumSize(940, 680)
 
@@ -148,8 +240,9 @@ class BiliVerifyDialog(QDialog):
         root.setContentsMargins(10, 10, 10, 10)
         root.setSpacing(8)
         hint = QLabel(
-            "请在下方浏览器中输入关键词搜索，并手动完成图片验证码。"
-            "验证通过后本窗口会自动关闭，之后 30 分钟内搜索无需再次验证。")
+            "请在下方浏览器中搜索任意关键词，并手动完成图片验证码。"
+            "看到搜索结果后点「我已完成验证」（若站点写入验证 Cookie 会自动关闭）。"
+            "通过后 30 分钟内搜索无需再次验证。")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
@@ -158,10 +251,13 @@ class BiliVerifyDialog(QDialog):
         self.search_edit.setPlaceholderText("输入书名 / 作者 / 标签")
         self.search_btn = QPushButton("搜索", self)
         self.retry_btn = QPushButton("重试加载", self)
+        self.done_btn = QPushButton("我已完成验证", self)
         self.close_btn = QPushButton("关闭", self)
         bar.addWidget(self.search_edit)
         bar.addWidget(self.search_btn)
         bar.addWidget(self.retry_btn)
+        bar.addStretch(1)
+        bar.addWidget(self.done_btn)
         bar.addWidget(self.close_btn)
         root.addLayout(bar)
 
@@ -170,7 +266,7 @@ class BiliVerifyDialog(QDialog):
         self.view.setPage(self.webpage)
         root.addWidget(self.view, 1)
 
-        self.status = QLabel("请在浏览器中完成搜索与验证码", self)
+        self.status = QLabel("请在浏览器中搜索关键词并完成图片验证码", self)
         self.status.setWordWrap(True)
         root.addWidget(self.status)
 
@@ -178,17 +274,98 @@ class BiliVerifyDialog(QDialog):
         self.search_edit.returnPressed.connect(self._do_search)
         self.close_btn.clicked.connect(self.close)
         self.retry_btn.clicked.connect(self._retry)
+        self.done_btn.clicked.connect(self._on_done_clicked)
         self.webpage.loadFinished.connect(self._on_loaded)
+
+        # 共享 profile 的 Cookie 监听：站点验证通过后写入 Cookie（文库8同款判定）
+        self.cookie_store = _shared_bili_profile().cookieStore()
+        self.cookie_store.cookieAdded.connect(self._on_cookie_added)
 
         # 加载超时看门狗：WebEngine 在某些环境会因 GPU / 网络问题既不触发
         # loadFinished 也不显示错误，页面白屏且无提示（用户「等几小时没反应」）。
-        # 超时后给出可见提示 + 重试按钮，绝不静默干等，也不弹任何模态框。
         self._load_timer = QTimer(self)
         self._load_timer.setSingleShot(True)
         self._load_timer.timeout.connect(self._on_load_timeout)
+
+        # 打开首页仅作入口：绝不在首页加载完成时判定验证成功
         self._load_url = self.base + "/"
         self.view.setUrl(QUrl(self._load_url))
         self._load_timer.start(30000)
+
+    # ---- Cookie 判定 ----
+    def _on_cookie_added(self, cookie) -> None:
+        if self._done or not is_verify_cookie(cookie):
+            return
+        if not domain_matches(cookie_domain(cookie), self.base):
+            return
+        self._verify_cookie_found = True
+        self.status.setText("已识别到验证通过，正在关闭…")
+        QTimer.singleShot(600, self._finish)
+
+    def _on_loaded(self, ok: bool) -> None:
+        if self._done:
+            return
+        self._load_timer.stop()
+        if not ok:
+            self.status.setText(
+                "页面加载失败。请点「重试加载」并检查网络；"
+                "若你已在浏览器中完成验证，也可点「我已完成验证」。")
+            return
+        # profile 已有 Cookie 时 cookieAdded 不再触发，主动读 document.cookie 兜底
+        try:
+            self.webpage.runJavaScript("document.cookie || ''", self._on_document_cookie)
+        except Exception:  # noqa: BLE001
+            pass
+        self.webpage.toHtml(self._on_html)
+
+    def _on_document_cookie(self, raw: str) -> None:
+        if self._done or not isinstance(raw, str) or not raw:
+            return
+        for seg in raw.split(";"):
+            key, sep, val = seg.strip().partition("=")
+            if sep and is_verify_cookie_name(key) and val.strip():
+                self._verify_cookie_found = True
+                self.status.setText("已识别到验证通过，正在关闭…")
+                QTimer.singleShot(600, self._finish)
+                return
+
+    def _on_html(self, html: str) -> None:
+        """只更新提示文案，绝不在此判定验证成功。"""
+        if self._done:
+            return
+        if bili_core.is_captcha_page(html or ""):
+            self.status.setText("请在页面中输入图片验证码完成验证。")
+        elif bili_core.is_search_page(self.webpage.url().toString()):
+            self.status.setText("已在搜索页。若已通过验证码看到结果，请点「我已完成验证」。")
+        else:
+            self.status.setText(
+                "请在浏览器中搜索任意关键词并完成图片验证码，然后点「我已完成验证」。")
+
+    def _on_done_clicked(self) -> None:
+        """真人主动确认：必须校验确实通过验证，绝不无条件标记成功。"""
+        if self._done:
+            return
+        url = self.webpage.url().toString()
+        self.webpage.toHtml(lambda html: self._check_done(url, html))
+
+    def _check_done(self, url: str, html: str) -> None:
+        if self._done:
+            return
+        if can_confirm_verify(url, html, self._verify_cookie_found):
+            self.status.setText("验证成功，正在关闭…")
+            self._finish()
+        else:
+            self.status.setText(
+                "尚未检测到验证通过：请先在浏览器中搜索关键词并完成图片验证码，"
+                "确认看到搜索结果后再点「我已完成验证」。")
+
+    def _finish(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        self._load_timer.stop()
+        self.verified.emit()
+        self.accept()
 
     def _do_search(self) -> None:
         kw = self.search_edit.text().strip()
@@ -214,37 +391,18 @@ class BiliVerifyDialog(QDialog):
             return
         self.status.setText(
             "页面加载超时（30 秒）。请检查网络后点「重试加载」；"
-            "若反复白屏，可确认 www.bilinovel.net 是否可访问。完成后回到搜索框搜索即可。")
-
-    def _on_loaded(self, ok: bool) -> None:
-        if self._done:
-            return
-        self._load_timer.stop()
-        if not ok:
-            self.status.setText(
-                "页面加载失败。请点「重试加载」或检查网络；"
-                "确认 www.bilinovel.net 可访问后回到搜索框搜索即可。")
-            return
-        self.webpage.toHtml(self._on_html)
-
-    def _on_html(self, html: str) -> None:
-        if self._done or not html:
-            return
-        if bili_core.is_captcha_page(html):
-            self.status.setText("请在页面中输入图片验证码完成验证。")
-            return
-        results = bili_core.extract_results(html, self.webpage.url().toString())
-        if results:
-            self.status.setText(f"验证成功，识别到 {len(results)} 条结果，正在关闭…")
-            self._done = True
-            self.verified.emit()
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(500, self.accept)
-        elif bili_core.is_search_page(self.webpage.url().toString()):
-            self.status.setText("请输入关键词并搜索，完成验证码后会自动关闭。")
+            "若反复白屏，可确认 www.bilinovel.net 是否可访问。完成后点「我已完成验证」。")
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._done = True
         if getattr(self, "_load_timer", None) is not None:
             self._load_timer.stop()
+        try:
+            self.cookie_store.cookieAdded.disconnect(self._on_cookie_added)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.webpage.loadFinished.disconnect(self._on_loaded)
+        except Exception:  # noqa: BLE001
+            pass
         super().closeEvent(event)

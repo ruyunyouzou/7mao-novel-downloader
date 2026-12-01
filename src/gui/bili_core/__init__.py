@@ -22,7 +22,7 @@ from .search import (
     parse_search_html, search_bilinovel,
 )
 from .web_search import (
-    build_search_url, is_result_page, extract_results,
+    build_search_url, is_result_page, is_search_page, extract_results,
     next_page_url, page_number_from_url, is_verification_fresh,
 )
 
@@ -34,6 +34,6 @@ __all__ = [
     "BiliBookSource", "BiliError",
     "BiliSearchError", "BiliCaptchaError", "is_captcha_page",
     "parse_search_html", "search_bilinovel",
-    "build_search_url", "is_result_page", "extract_results",
+    "build_search_url", "is_result_page", "is_search_page", "extract_results",
     "next_page_url", "page_number_from_url", "is_verification_fresh",
 ]
