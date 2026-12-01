@@ -53,13 +53,51 @@ class BiliNovelDownloader(DownloaderBase):
                 pass
         return cover
 
+    @staticmethod
+    def _volume_cover_bytes(kwargs, source, book_id, session,
+                            vol_name: str = "") -> bytes:
+        """分卷导出每卷封面，优先级：该卷目录页封面 → AI 超分兜底 → 整本原图。
+
+        - 每卷是独立的一「本书」，站点目录页每卷都有独立日版封面
+          （volume-cover），这是首选；
+        - 该卷封面拿不到时，用用户 AI 超分结果兜底；
+        - 仍拿不到则回整本原封面（build_txt 也会再兜底详情页小图）。
+        整本下载的封面逻辑（_hd_cover_bytes）不受影响。
+        """
+        # 1) 该卷自己的封面（目录页 volume-cover）
+        if hasattr(source, "volume_cover_bytes"):
+            vc = source.volume_cover_bytes(vol_name)
+            if vc and (vc.startswith(b"\xff\xd8\xff")
+                       or vc.startswith(b"\x89PNG")):
+                return vc
+        # 2) AI 超分兜底
+        hd_path = str(kwargs.get("hd_cover_path", "") or "").strip()
+        if hd_path:
+            try:
+                if os.path.isfile(hd_path):
+                    with open(hd_path, "rb") as fh:
+                        raw = fh.read()
+                    if raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG"):
+                        return raw
+            except Exception:  # noqa: BLE001
+                pass
+        # 3) 整本原图兜底
+        try:
+            cover = source.cover_bytes(str(book_id), session)
+            if cover and (cover.startswith(b"\xff\xd8\xff")
+                          or cover.startswith(b"\x89PNG")):
+                return cover
+        except Exception:  # noqa: BLE001
+            pass
+        return b""
+
     def _download_volumes(self, book_id, save_path, fmt, progress_cb,
                           kwargs, mode, selected_volumes):
         """哔哩分卷导出（单独适配版）：全书正文只抓一次，按卷切片写出多个文件。
 
         与文库8分卷导出同构，差异点：
         - 书源用 BiliBookSource，正文由实例缓存保证每章只抓一次网络；
-        - 每卷封面沿用本书 AI 超分后的清晰封面（哔哩无「卷插图封面」概念）；
+        - 每卷封面优先用目录页该卷的日版封面图，拿不到才用 AI 超分/整本原图兜底；
         - 不强制「图与书一起成功」——哔哩正文内嵌图较少，缺图不阻断出书。
 
         进度：预取 2→40，N 卷平分 40→99，全部成功后统一 100。
@@ -109,7 +147,6 @@ class BiliNovelDownloader(DownloaderBase):
         try:
             detail, catalog, _texts = source.prefetch_book(
                 book_id, session, on_progress=_prefetch_progress)
-            cover = self._hd_cover_bytes(kwargs, source, book_id, session)
         except DownloadCancelled:
             source.close()
             raise
@@ -176,6 +213,10 @@ class BiliNovelDownloader(DownloaderBase):
             vol_state[i]["progress"] = 0
             _report(min(99, int(40 + i * span)))
 
+            # 每卷封面：该卷目录页封面 → AI 超分兜底 → 整本原图兜底
+            vol_cover = self._volume_cover_bytes(
+                kwargs, source, book_id, session, vol_name=str(vol.get("name") or ""))
+
             try:
                 result = _build_txt(
                     book_id=str(book_id),
@@ -200,7 +241,7 @@ class BiliNovelDownloader(DownloaderBase):
                     tail_fixed=str(tail_fixed),
                     smart_art=bool(smart_art),
                     source=source,
-                    cover_bytes=cover,
+                    cover_bytes=vol_cover,
                 )
                 written.append({
                     "name": vol["name"],

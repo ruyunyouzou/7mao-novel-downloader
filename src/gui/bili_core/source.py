@@ -87,6 +87,8 @@ class BiliBookSource(BookSource):
         self._param_cache: Dict[Tuple[int, int], Optional[ShuffleParams]] = {}
         self._detail_cache: Dict[str, Dict] = {}
         self._catalog_cache: Dict[str, List[Dict]] = {}
+        # 每卷封面 URL（目录页 li.volume-cover img[data-src]，按卷名索引）
+        self._volume_cover_urls: Dict[str, str] = {}
         # 正文缓存：分卷导出时多次 build_txt 复用同一份正文，全书只抓一次网络
         self._text_cache: Dict[str, str] = {}
         self._lock = threading.RLock()
@@ -279,9 +281,50 @@ class BiliBookSource(BookSource):
 
         if not catalog:
             raise BiliError("目录获取为空（可能被风控或站点改版）")
+
+        # 每卷封面：目录页 li.volume-cover img[data-src]，按卷标题索引。
+        # 每卷是一独立的「书」，站点配了独立日版封面（38 卷即 38 张图）。
+        # 卷标题从同块的 chapter-bar h3 取，与 catalog 的 vol 字段对应。
+        with self._lock:
+            for block in soup.select("#volumes .catalog-volume") or soup.select(".catalog-volume"):
+                vnode = block.select_one("li.chapter-bar h3") or block.select_one(".chapter-bar")
+                img = block.select_one("li.volume-cover img")
+                if vnode is None or img is None:
+                    continue
+                name = vnode.get_text(" ", strip=True)
+                url = self._fix_img(img.get("data-src") or img.get("src"))
+                if name and url:
+                    self._volume_cover_urls[name] = url
         with self._lock:
             self._catalog_cache[nid] = [dict(x) for x in catalog]
         return catalog
+
+    def volume_cover_url(self, vol_name: str) -> str:
+        """按卷名取该卷封面 URL（目录页 volume-cover），无则空串。"""
+        name = str(vol_name or "").strip()
+        with self._lock:
+            if name in self._volume_cover_urls:
+                return self._volume_cover_urls[name]
+        # 目录页卷名可能带「第X卷」等前缀，做包含式兜底匹配
+        with self._lock:
+            for key, url in self._volume_cover_urls.items():
+                if name and (name in key or key in name):
+                    return url
+        return ""
+
+    def volume_cover_bytes(self, vol_name: str) -> bytes:
+        """取该卷封面字节；失败返回 b""（由上层决定兜底）。"""
+        url = self.volume_cover_url(vol_name)
+        if not url:
+            return b""
+        try:
+            data = self.get_image(url)
+            if data and (data.startswith(b"\xff\xd8\xff")
+                         or data.startswith(b"\x89PNG")):
+                return data
+        except Exception:  # noqa: BLE001
+            pass
+        return b""
 
     # ---------------------------------------------------------------- 洗牌参数
 
@@ -330,13 +373,29 @@ class BiliBookSource(BookSource):
     # ---------------------------------------------------------------- 正文
 
     @staticmethod
-    def _parse_pagination(page_html: str, base: str = "") -> Optional[str]:
+    def _parse_pagination(page_html: str, base: str = "",
+                          current_url: str = "") -> Optional[str]:
+        """返回「本章下一页」URL；若只是「下一章导航」则返回 None。
+
+        站点 ReadParams.url_next 有两种取值，必须区分，否则会把整本书当成一章的
+        分页连抓到 30 页上限（速度慢 30 倍且正文串行错章）：
+        - 本章分页：/novel/{book}/{chapter}_{page}.html —— 文件名含「下划线+页码」
+        - 下一章导航：/novel/{book}/{next_chapter}.html —— 纯递增章节号
+        只有前者才是正文分页，需要跟随；后者由目录里独立的章节条目覆盖，不在
+        这里跟着抓。
+        """
         match = _PAGE_URL_RE.search(page_html)
         if not match:
             return None
         next_url = match.group(2)
-        # 基于当前页 URL 解析，避免写死某个域名后翻页又跳回超时域名
-        return urljoin(base or _SITE, next_url) if next_url else None
+        if not next_url:
+            return None
+        full = urljoin(base or current_url or _SITE, next_url)
+        # 分页 URL 形如 /novel/1/2_2.html（章号_页码）；下一章导航是纯数字
+        # /novel/1/11.html。只有前者是正文分页，需要跟随。
+        if re.search(r"/\d+/\d+_\d+\.html", next_url):
+            return full
+        return None
 
     @staticmethod
     def _chapter_cache_key(chapter: Dict) -> str:
@@ -385,7 +444,8 @@ class BiliBookSource(BookSource):
                 clean = restore.extract_text(html, clean_ads=True)
             if clean:
                 html_parts.append(clean)
-            next_url = self._parse_pagination(html, next_url or self.base_url)
+            # 传入当前页 URL：_parse_pagination 据此区分「本章分页」与「下一章导航」
+            next_url = self._parse_pagination(html, next_url or self.base_url, next_url or "")
             page_count += 1
 
         text = "\n\n".join(html_parts)

@@ -141,6 +141,26 @@ def test_clean_ads_and_hidden():
     assert "诱饵一" not in text and "诱饵二" not in text and "广告" not in text
 
 
+def test_clean_ads_nested_hidden_no_crash():
+    """父节点 display:none 被 decompose 后，子节点 attrs 置空不应崩溃。
+
+    真实站点章节含嵌套隐藏诱饵，旧代码在此抛 AttributeError 导致整章下载失败。
+    """
+    html = """
+    <div id="acontent">
+      <p>正文一</p>
+      <div style="display:none">
+        <p>隐藏段落甲</p>
+        <div><p>隐藏段落乙</p></div>
+      </div>
+      <p>正文二</p>
+    </div>
+    """
+    text = extract_text(html, clean_ads=True)  # 不应抛异常
+    assert "正文一" in text and "正文二" in text
+    assert "隐藏段落甲" not in text and "隐藏段落乙" not in text
+
+
 def test_is_shuffle_paragraph():
     from bs4 import BeautifulSoup
     soup = BeautifulSoup("<div id='r'><p>有内容</p><p>  </p><div>块</div></div>", "html.parser")
@@ -334,10 +354,31 @@ def test_switch_domain_preserves_image_host():
 
 
 def test_parse_pagination_uses_current_base():
-    html = "<script>var x = {url_previous:'',url_next:'/novel/1/2.html'}</script>"
+    """本章分页（形如 /novel/1/2_2.html）应跟随，且基于当前页域名解析。"""
+    html = "<script>var x = {url_previous:'',url_next:'/novel/1/2_2.html'}</script>"
     got = BiliBookSource._parse_pagination(
-        html, "https://www.bilinovel.net/novel/1/1.html")
-    assert got == "https://www.bilinovel.net/novel/1/2.html"
+        html, "", "https://www.bilinovel.net/novel/1/2.html")
+    assert got == "https://www.bilinovel.net/novel/1/2_2.html"
+
+
+def test_parse_pagination_skips_next_chapter_navigation():
+    """下一章导航（纯章节号 /novel/1/2.html）绝不能被当成正文分页跟随。
+
+    这是下载慢 30 倍且正文串行错章的根因：旧代码把 url_next 一律当分页，
+    抓一章会连抓 30 章直到 page_count 上限。
+    """
+    html = "<script>var ReadParams={url_previous:'/novel/1/catalog',url_next:'/novel/1/2.html'}</script>"
+    got = BiliBookSource._parse_pagination(
+        html, "", "https://www.bilinovel.net/novel/1/108523.html")
+    assert got is None, "下一章导航不应被误认成本章分页"
+
+
+def test_parse_pagination_follows_real_pagination():
+    """真实分页 /novel/1/50_3.html 应被跟随（章号_页码）。"""
+    html = "<script>var ReadParams={url_previous:'/novel/1/50_2.html',url_next:'/novel/1/50_3.html'}</script>"
+    got = BiliBookSource._parse_pagination(
+        html, "", "https://www.bilinovel.net/novel/1/50_2.html")
+    assert got == "https://www.bilinovel.net/novel/1/50_3.html"
 
 
 def test_detect_captcha_page():
@@ -439,3 +480,42 @@ def test_titlebar_has_bili_button_signal():
 
     assert hasattr(TitleBar, "bili_clicked")
     assert hasattr(TitleBar, "set_bili_label")
+
+
+def test_volume_cover_url_exact_and_contains_match():
+    """卷封面 URL 按卷名精确/包含匹配（目录页卷名与卷标题可能文字略有差异）。"""
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    src._volume_cover_urls = {
+        "恶魔高校DxD 1 旧校舍的恶魔": "https://img3.readpai.com/cover/1/235164.jpg",
+        "恶魔高校DxD 2 战斗校舍的不死鸟": "https://img3.readpai.com/cover/1/235176.jpg",
+    }
+    # 精确匹配
+    assert src.volume_cover_url("恶魔高校DxD 1 旧校舍的恶魔").endswith("235164.jpg")
+    # 包含式兜底匹配（卷名带前缀/去空格）
+    assert src.volume_cover_url("恶魔高校DxD 2").endswith("235176.jpg")
+    # 匹配不到返回空
+    assert src.volume_cover_url("完全无关的卷名") == ""
+
+
+def test_volume_cover_bytes_uses_url(monkeypatch):
+    """volume_cover_bytes 走该卷 URL 取字节；取不到返回 b'' 交给上层兜底。"""
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    src._volume_cover_urls = {"第1卷": "https://img3.readpai.com/cover/1/1.jpg"}
+
+    calls = []
+
+    def fake_get_image(url):
+        calls.append(url)
+        return b"\xff\xd8\xffCOVER"
+
+    monkeypatch.setattr(src, "get_image", fake_get_image)
+    assert src.volume_cover_bytes("第1卷") == b"\xff\xd8\xffCOVER"
+    assert calls == ["https://img3.readpai.com/cover/1/1.jpg"]
+    # 无该卷 URL → 不发起请求
+    calls.clear()
+    assert src.volume_cover_bytes("不存在") == b""
+    assert calls == []

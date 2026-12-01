@@ -158,7 +158,7 @@ def test_bili_plugin_volume_export_no_network_repeat(tmp_path, monkeypatch):
     # 每卷文件名模板带卷名与章节范围
     assert "第一卷" in calls["build"][0]["filename_template"]
     assert "第二卷" in calls["build"][1]["filename_template"]
-    # 每卷都用清晰封面
+    # 每卷用站点原图（不逐卷抓插图、不做 AI 超分）
     assert calls["build"][0]["cover_bytes"] == b"\xff\xd8\xffORIGINAL"
     # 产物收进书名子目录
     assert result.extra["output_dir"].endswith("测试书")
@@ -223,3 +223,109 @@ def test_bili_plugin_volume_no_selection_fails(tmp_path, monkeypatch):
                          volume_mode="selected", selected_volumes=[])
     assert result.success is False
     assert "未选择任何卷" in result.message
+
+
+def _run_volume_export_with_source(tmp_path, monkeypatch, fake_source_cls,
+                                   hd_path=""):
+    """辅助：跑一次按卷导出，返回每次 build 的 cover_bytes 列表。"""
+    import plugins.bilinovel_downloader_plugin as bp
+
+    built = []
+
+    def fake_build(**kw):
+        built.append(kw)
+        return {"file_path": f"f{len(built)}.epub", "chapters": 1,
+                "title": "测试书", "author": ""}
+
+    monkeypatch.setattr(bp, "BiliBookSource", fake_source_cls)
+    monkeypatch.setattr("gui.qimao_core.build_txt", fake_build, raising=False)
+
+    dl = bp.BiliNovelDownloader()
+    result = dl.download("1", str(tmp_path), fmt="epub", title="测试书",
+                         volume_mode="per_volume", hd_cover_path=hd_path)
+    assert result.success is True
+    assert built, "应有 build 调用"
+    return [kw["cover_bytes"] for kw in built]
+
+
+def test_volume_cover_prefers_each_volume_cover(tmp_path, monkeypatch):
+    """每卷封面首选目录页该卷的日版封面，优先于 AI 超分和整本原图。"""
+    import plugins.bilinovel_downloader_plugin as bp
+
+    hd_file = tmp_path / "hd.jpg"
+    hd_file.write_bytes(b"\xff\xd8\xffAI_HD_IMAGE")
+
+    class FakeSource:
+        def _session(self):
+            return None
+
+        def prefetch_book(self, book_id, session, on_progress=None):
+            return ({"title": "测试书"}, _fake_catalog(), ["a", "b", "c"])
+
+        def volume_cover_bytes(self, vol_name):
+            return b"\xff\xd8\xff" + vol_name.encode()  # 每卷不同封面
+
+        def cover_bytes(self, book_id, session):
+            return b"\xff\xd8\xffORIGINAL"
+
+        def close(self):
+            pass
+
+    covers = _run_volume_export_with_source(tmp_path, monkeypatch, FakeSource,
+                                            hd_path=str(hd_file))
+    # 首选每卷封面，不是超分图也不是整本原图
+    assert all(b"AI_HD_IMAGE" not in c and b"ORIGINAL" not in c for c in covers)
+    # 不同卷拿到不同封面（按卷名区分），证明逐卷取而非全书共用一张
+    assert len(set(covers)) > 1, "不同卷应有各自封面"
+
+
+def test_volume_cover_falls_back_to_ai_hd(tmp_path, monkeypatch):
+    """该卷封面拿不到时，才用 AI 超分兜底。"""
+    import plugins.bilinovel_downloader_plugin as bp
+
+    hd_file = tmp_path / "hd.jpg"
+    hd_file.write_bytes(b"\xff\xd8\xffAI_HD_IMAGE")
+
+    class FakeSource:
+        def _session(self):
+            return None
+
+        def prefetch_book(self, book_id, session, on_progress=None):
+            return ({"title": "测试书"}, _fake_catalog(), ["a", "b", "c"])
+
+        def volume_cover_bytes(self, vol_name):
+            return b""  # 该卷封面拿不到
+
+        def cover_bytes(self, book_id, session):
+            return b"\xff\xd8\xffORIGINAL"
+
+        def close(self):
+            pass
+
+    covers = _run_volume_export_with_source(tmp_path, monkeypatch, FakeSource,
+                                            hd_path=str(hd_file))
+    assert all(c == b"\xff\xd8\xffAI_HD_IMAGE" for c in covers)
+
+
+def test_volume_cover_falls_back_to_original(tmp_path, monkeypatch):
+    """卷封面和 AI 超分都不可用时，退回整本原图。"""
+    import plugins.bilinovel_downloader_plugin as bp
+
+    class FakeSource:
+        def _session(self):
+            return None
+
+        def prefetch_book(self, book_id, session, on_progress=None):
+            return ({"title": "测试书"}, _fake_catalog(), ["a", "b", "c"])
+
+        def volume_cover_bytes(self, vol_name):
+            return b""
+
+        def cover_bytes(self, book_id, session):
+            return b"\xff\xd8\xffORIGINAL"
+
+        def close(self):
+            pass
+
+    covers = _run_volume_export_with_source(tmp_path, monkeypatch, FakeSource)
+    assert all(c == b"\xff\xd8\xffORIGINAL" for c in covers)

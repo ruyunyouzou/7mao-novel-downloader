@@ -111,6 +111,10 @@ def clean_ad_nodes(content: Tag) -> None:
             node.decompose()
     # 处理内联 display:none / transform:matrix(0,0,0,0,0,0) 的诱饵段落
     for node in list(content.find_all(True)):
+        # 前一个节点 decompose() 后，其后代的 attrs 可能被置为 None，
+        # 此时 node.get() 会抛 AttributeError；跳过这些已失效节点。
+        if node is None or getattr(node, "attrs", None) is None:
+            continue
         style = node.get("style", "") or ""
         if re.search(r"display\s*:\s*none", style, re.I):
             node.decompose()
