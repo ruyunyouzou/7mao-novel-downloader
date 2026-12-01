@@ -241,3 +241,201 @@ def test_book_link_detects_bilinovel():
     url = "https://www.bilinovel.com/novel/2388.html"
     assert detect_source(url) == "bilinovel"
     assert extract_book_id(url) == "2388"
+
+
+# ---------------------------------------------------------------- 域名兜底
+
+class _FakeResponse:
+    def __init__(self, text: str = "", url: str = "", status: int = 200):
+        self.text = text
+        self.url = url
+        self.status_code = status
+        self.content = text.encode("utf-8")
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class _FakeSession:
+    """模拟 requests.Session：按 host 决定成功/超时。"""
+
+    def __init__(self, fail_hosts=()):
+        import requests
+        self.headers: dict = {}
+        self.calls: list = []
+        self.fail_hosts = set(fail_hosts)
+        self.closed = False
+        self._conn_error = requests.ConnectionError
+
+    def get(self, url, timeout=None, allow_redirects=True):
+        from urllib.parse import urlsplit
+        host = urlsplit(url).netloc
+        self.calls.append(host)
+        if host in self.fail_hosts:
+            raise self._conn_error(f"timed out: {host}")
+        return _FakeResponse("<html><body></body></html>", url=url)
+
+    def close(self):
+        self.closed = True
+
+
+def test_search_urls_prioritize_dot_net():
+    from gui.bili_core.search import _SEARCH_URLS
+
+    assert _SEARCH_URLS[0] == "https://www.bilinovel.net/search.html"
+    assert "www.bilinovel.com" in _SEARCH_URLS[1]
+    assert "www.linovelib.com" in _SEARCH_URLS[2]
+
+
+def test_search_falls_back_to_next_domain():
+    """首个域名超时后，自动改试下一个域名并同步 Referer。"""
+    from gui.bili_core import search_bilinovel
+
+    sess = _FakeSession(fail_hosts={"www.bilinovel.net"})
+    assert search_bilinovel("测试", session=sess) == []
+    assert sess.calls[0] == "www.bilinovel.net"
+    assert sess.calls[1] == "www.bilinovel.com"
+    assert sess.headers["Referer"] == "https://www.bilinovel.com/"
+    assert sess.closed is False  # 外部传入的 session 由调用方管理
+
+
+def test_search_all_domains_fail_message():
+    """所有域名都失败时给出列出域名清单的中文错误。"""
+    from gui.bili_core import BiliSearchError, search_bilinovel
+
+    sess = _FakeSession(fail_hosts={"www.bilinovel.net", "www.bilinovel.com",
+                                    "www.linovelib.com"})
+    with pytest.raises(BiliSearchError) as exc:
+        search_bilinovel("测试", session=sess)
+    msg = str(exc.value)
+    assert "哔哩搜索失败" in msg
+    for host in ("www.bilinovel.net", "www.bilinovel.com", "www.linovelib.com"):
+        assert host in msg
+
+
+def test_source_default_domain_is_dot_net():
+    from gui.bili_core.source import _SITE_CANDIDATES
+
+    src = BiliBookSource(use_browser_fallback=False)
+    assert src.base_url == "https://www.bilinovel.net"
+    assert _SITE_CANDIDATES[0] == "https://www.bilinovel.net"
+
+
+def test_switch_domain_preserves_image_host():
+    """切域名只影响站点本身，图片域名不能被改写。"""
+    src = BiliBookSource(use_browser_fallback=False)
+    img = "https://img.bilinovel.com/uploads/a.jpg"
+    assert src._switch_domain(img) == img
+
+    page = "https://www.bilinovel.net/novel/1.html"
+    assert "www.bilinovel.com" in src._switch_domain(page)
+    assert src.base_url == "https://www.bilinovel.com"
+
+
+def test_parse_pagination_uses_current_base():
+    html = "<script>var x = {url_previous:'',url_next:'/novel/1/2.html'}</script>"
+    got = BiliBookSource._parse_pagination(
+        html, "https://www.bilinovel.net/novel/1/1.html")
+    assert got == "https://www.bilinovel.net/novel/1/2.html"
+
+
+def test_detect_captcha_page():
+    from gui.bili_core.search import is_captcha_page
+
+    captcha = "<h1>搜索验证</h1><p>请输入图片中的验证码</p><input name='search_challenge'>"
+    assert is_captcha_page(captcha) is True
+    assert is_captcha_page("<html><body><ol><li>正常结果</li></ol></body></html>") is False
+
+
+def test_search_captcha_raises_clear_error():
+    """返回验证页时应抛出明确提示，而不是静默返回空列表。"""
+    from gui.bili_core import BiliCaptchaError, search_bilinovel
+
+    class CaptchaSession(_FakeSession):
+        def get(self, url, timeout=None, allow_redirects=True):
+            self.calls.append(urlsplit(url).netloc)
+            return _FakeResponse(
+                "<h1>搜索验证</h1><p>请输入图片中的验证码</p>"
+                "<input name='search_challenge' value='x'>", url=url)
+
+    from urllib.parse import urlsplit
+    with pytest.raises(BiliCaptchaError) as exc:
+        search_bilinovel("测试", session=CaptchaSession())
+    assert "图片验证码" in str(exc.value)
+    assert "www.bilinovel.net" in str(exc.value)
+
+
+# ---------------------------------------------------------------- 浏览器通道纯逻辑
+
+def test_web_build_search_url():
+    from gui.bili_core import build_search_url
+
+    url = build_search_url("https://www.bilinovel.net", "转生 史莱姆", 1)
+    assert url.startswith("https://www.bilinovel.net/search.html?searchkey=")
+    assert "%E8%BD%AC%E7%94%9F" in url  # 中文已编码
+    assert "&page=" not in url
+    assert "&page=3" in build_search_url("https://www.bilinovel.net", "x", 3)
+
+
+def test_web_page_detection():
+    from gui.bili_core import is_result_page, is_captcha_page
+
+    captcha = "<h1>搜索验证</h1><input name='search_challenge'>验证码"
+    assert is_captcha_page(captcha) is True
+    assert is_result_page(captcha) is False
+    assert is_result_page("<div class='page page-finish'><ol></ol></div>") is True
+    assert is_result_page("<html><body>热门搜索</body></html>") is False
+
+
+def test_web_extract_results():
+    from gui.bili_core import extract_results
+
+    html = """
+    <div class="page page-finish"><div><div class="module"><ol>
+      <li><a href="/novel/2388.html"><div class="book-cell">
+        <div class="book-title-x"><h4>测试书</h4></div>
+        <div class="book-meta"><div class="book-meta-l"><span>作者</span></div></div>
+      </div></a></li>
+    </ol></div></div></div>
+    """
+    results = extract_results(html, "https://www.bilinovel.net/search.html?searchkey=x")
+    assert len(results) == 1
+    assert results[0]["id"] == "2388"
+    assert results[0]["title"] == "测试书"
+
+
+def test_web_page_number_from_url():
+    from gui.bili_core import page_number_from_url
+
+    assert page_number_from_url("https://www.bilinovel.net/search.html?searchkey=x&page=4") == 4
+    assert page_number_from_url("https://www.bilinovel.net/search.html?searchkey=x") == 1
+    assert page_number_from_url("") == 1
+
+
+def test_verification_freshness():
+    from gui.bili_core import is_verification_fresh
+
+    now = 1_000_000.0
+    assert is_verification_fresh(now - 60, now) is True     # 1 分钟前
+    assert is_verification_fresh(now - 29 * 60, now) is True  # 29 分钟前
+    assert is_verification_fresh(now - 31 * 60, now) is False  # 31 分钟前，过期
+    assert is_verification_fresh(0, now) is False
+    assert is_verification_fresh("bad", now) is False
+
+
+def test_i18n_has_bili_verify_keys():
+    from gui.i18n import tr
+
+    # 三种语言都应有键（默认语言环境返回非 key 本身即可）
+    zh = tr("titlebar.bili_verify")
+    assert zh and "titlebar" not in zh
+    assert tr("titlebar.bili_verified")
+    assert tr("titlebar.bili_tip")
+
+
+def test_titlebar_has_bili_button_signal():
+    from gui.widgets import TitleBar
+
+    assert hasattr(TitleBar, "bili_clicked")
+    assert hasattr(TitleBar, "set_bili_label")

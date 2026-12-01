@@ -468,8 +468,10 @@ class MainWindow(QMainWindow):
             lambda dark: self.set_theme_mode("dark" if dark else "light"))
         self.title_bar.account_clicked.connect(self._open_account_dialog)
         self.title_bar.wenku8_clicked.connect(self._open_wenku8_login)
+        self.title_bar.bili_clicked.connect(self._open_bili_verify)
         self._refresh_account_button()
         self._refresh_wenku8_button()
+        self._refresh_bili_button()
         root.addWidget(self.title_bar)
 
         # 左侧导航栏 + 右侧页面
@@ -1392,6 +1394,34 @@ class MainWindow(QMainWindow):
         dlg = Wenku8LoginDialog(self)
         dlg.exec()
         self._refresh_wenku8_button()
+
+    # ------------------------------------------------------------------ 哔哩验证
+
+    def _bili_verified_recently(self) -> bool:
+        """验证态是否在有效期内（30 分钟）。"""
+        import time
+        from .bili_core import is_verification_fresh
+        ts = self.store.settings_get("bili_verified_at", 0) or 0
+        return is_verification_fresh(ts, time.time())
+
+    def _refresh_bili_button(self) -> None:
+        """根据哔哩验证态更新标题栏入口文案。"""
+        key = "titlebar.bili_verified" if self._bili_verified_recently() else "titlebar.bili_verify"
+        self.title_bar.set_bili_label(tr(key))
+
+    def _open_bili_verify(self) -> None:
+        """打开哔哩验证对话框（内嵌浏览器手动过一次验证码）。"""
+        from .bili_web_search import BiliVerifyDialog
+        dlg = BiliVerifyDialog(parent=self)
+        dlg.verified.connect(self._mark_bili_verified)
+        dlg.exec()
+        self._refresh_bili_button()
+
+    def _mark_bili_verified(self) -> None:
+        """记录验证时间，供标题栏文案与后台搜索判断是否免验证。"""
+        import time
+        self.store.settings_set("bili_verified_at", time.time())
+        self._refresh_bili_button()
 
     def _open_account_dialog(self) -> None:
         """打开账号本地配置对话框（非真实登录）。"""
@@ -2400,8 +2430,21 @@ class MainWindow(QMainWindow):
             source = (_source_key_from_index(combo.currentIndex())
                       if combo is not None else "qimao")
         self._search_source = source
+        # 新搜索开始：先清空上一轮结果与详情，避免请求失败后界面还停留在
+        # 上一次（或首屏七猫推荐）的内容，让用户误以为搜到了错的书。
+        self._clear_search_results()
         # 文库8浏览器兜底每次新搜索只尝试一次，避免空结果递归
         self._web_search_fallback_used = False
+
+        # 哔哩轻小说：站点搜索有真人图片验证码，requests 通道无法自动通过。
+        # 用后台内嵌浏览器复用验证态搜索，必要时弹验证框，全程不离开软件。
+        if source in ("bilinovel", "bili", "linovelib") and tag == "search":
+            self._update_pager_ui(False)
+            self.search_btn.setEnabled(False)
+            self.refresh_btn.setEnabled(False)
+            self._start_bili_web_search(keyword, gen)
+            return
+
         self._update_pager_ui(False)
         self.search_btn.setEnabled(False)
         self.refresh_btn.setEnabled(False)
@@ -2423,6 +2466,107 @@ class MainWindow(QMainWindow):
         self.search_worker.failed.connect(
             lambda msg, g=gen: self._on_search_failed(msg, g))
         self.search_worker.start()
+
+    def _clear_search_results(self) -> None:
+        """清空上一轮搜索结果与详情面板（发起新搜索前调用）。
+
+        以前失败后界面会残留首屏七猫推荐，看起来像"搜哔哩却出了七猫"。
+        这里统一清掉结果表、卡片、详情，并把状态文案切成"正在搜索"。
+        """
+        try:
+            self.search_results = []
+            self.result_table.setRowCount(0)
+            if hasattr(self, "card_list"):
+                self.card_list.set_books([])
+            self.current_book = None
+            if hasattr(self, "detail_text"):
+                self.detail_text.setPlainText("正在搜索，请稍候…")
+            if hasattr(self, "detail_download_btn"):
+                self.detail_download_btn.setEnabled(False)
+            if hasattr(self, "result_title"):
+                self.result_title.setText("正在搜索…")
+            if hasattr(self, "result_hint"):
+                self.result_hint.setText("正在搜索，请稍候…")
+        except Exception:  # noqa: BLE001 - 清理失败不应阻断搜索本身
+            pass
+
+    def _start_bili_web_search(self, keyword: str, gen: int,
+                               allow_verify: bool = True) -> None:
+        """用后台隐藏浏览器搜索哔哩（复用验证态，结果自动回填，不弹窗）。
+
+        验证过期时（need_captcha）自动弹一次内嵌验证对话框，用户手动过验证码
+        后自动重试本次搜索；仍失败则不再自动弹窗，避免死循环。
+        """
+        try:
+            from .bili_web_search import BiliWebSearch
+            worker = BiliWebSearch(keyword, page=getattr(self, "_search_page", 1), parent=self)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"哔哩浏览器搜索不可用：{exc}")
+            self.search_btn.setEnabled(True)
+            self.refresh_btn.setEnabled(True)
+            QMessageBox.critical(
+                self, tr("search.failed_title"),
+                f"无法打开软件内浏览器搜索：{exc}\n请确认已安装 WebEngine 组件。")
+            return
+
+        # 保持引用，避免对象被 GC；结束后清理
+        self._bili_search_worker = worker
+
+        def _cleanup():
+            if getattr(self, "_bili_search_worker", None) is worker:
+                self._bili_search_worker = None
+
+        def _on_finished(results):
+            _cleanup()
+            if gen != getattr(self, "_search_gen", 0):
+                return
+            self._mark_bili_verified()  # 能拿到结果说明验证态有效
+            self._on_search_done(list(results or []), gen)
+
+        def _on_need_captcha():
+            _cleanup()
+            if gen != getattr(self, "_search_gen", 0):
+                return
+            self.log("哔哩验证已过期，请在内嵌浏览器中重新验证")
+            if not allow_verify:
+                self.search_btn.setEnabled(True)
+                self.refresh_btn.setEnabled(True)
+                self._on_search_failed("哔哩搜索需要重新验证，请点击标题栏「哔哩验证」后重试。", gen)
+                return
+            from .bili_web_search import BiliVerifyDialog
+            dlg = BiliVerifyDialog(parent=self)
+            dlg.verified.connect(self._mark_bili_verified)
+            self._bili_verify_dialog = dlg
+            dlg.exec()  # 模态：用户完成验证码后关闭
+            self._bili_verify_dialog = None
+            if gen != getattr(self, "_search_gen", 0):
+                return
+            from PySide6.QtWidgets import QApplication
+            QApplication.processEvents()
+            if self._bili_verified_recently():
+                self._mark_bili_verified()
+                # 验证完成，自动重试本次搜索（不再自动弹验证框）
+                self._start_bili_web_search(keyword, gen, allow_verify=False)
+            else:
+                self.search_btn.setEnabled(True)
+                self.refresh_btn.setEnabled(True)
+                self._on_search_failed("未完成验证，搜索已取消。", gen)
+
+        def _on_failed(msg):
+            _cleanup()
+            if gen != getattr(self, "_search_gen", 0):
+                return
+            self.search_btn.setEnabled(True)
+            self.refresh_btn.setEnabled(True)
+            self._on_search_failed(msg, gen)
+
+        worker.finished.connect(_on_finished)
+        worker.need_captcha.connect(_on_need_captcha)
+        worker.failed.connect(_on_failed)
+        self.log(f"正在搜索哔哩轻小说：{keyword} …"
+                 + (f"（第 {getattr(self, '_search_page', 1)} 页）"
+                    if getattr(self, "_search_page", 1) > 1 else ""))
+        worker.start()
 
     def do_search(self) -> None:
         keyword = self.search_edit.text().strip()

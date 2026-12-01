@@ -298,12 +298,61 @@ class _BookCoverFetchEnhanceWorker(QThread):
         # 避免七猫状态标签被「正在清晰化 100%」覆盖掉完成文案。
 
 
-def _release_catalog_worker(worker: "_Wenku8CatalogWorker") -> None:
+def _release_catalog_worker(worker: "QThread") -> None:
+    """目录 worker 的统一回收钩子（文库8 / 哔哩共用）。
+
+    只从全局孤儿集合摘除并 deleteLater；线程体已由 finished 信号保证结束，
+    绝不在对话框 closeEvent 里对运行中的线程手动 deleteLater（会 abort 进程）。
+    """
     _orphan_catalog_workers.discard(worker)
     try:
         worker.deleteLater()
     except RuntimeError:  # noqa: BLE001 - C++ 对象已销毁
         pass
+
+
+class _BiliCatalogWorker(QThread):
+    """哔哩轻小说目录后台加载（仅分卷面板用）。
+
+    与 _Wenku8CatalogWorker 结构一致：requestInterruption 协作取消、finished_run
+    通知 UI、全局集合 + finished 自释放钩子管理生命周期。书源用 BiliBookSource，
+    分卷分组复用 wenku8_volumes.group_volumes（纯函数，与书源无关）。
+    """
+
+    loaded = Signal(list)   # List[{"name":..., "count":..., "chapters":[...]}]
+    failed = Signal(str)
+    finished_run = Signal()
+
+    def __init__(self, book_id: str, parent=None) -> None:
+        # 不设 parent：宿主对话框销毁时不要连带销毁可能仍在运行的线程。
+        super().__init__(parent)
+        self.book_id = str(book_id)
+        _orphan_catalog_workers.add(self)
+        self.finished.connect(lambda w=self: _release_catalog_worker(w))
+
+    def run(self) -> None:
+        source = None
+        try:
+            from gui.bili_core import BiliBookSource
+            from gui.wenku8_core.wenku8_volumes import group_volumes
+            source = BiliBookSource()
+            session = source._session()
+            catalog = source.fetch_catalog(self.book_id, session)
+            if self.isInterruptionRequested():
+                return
+            volumes = group_volumes(catalog)
+            self.loaded.emit(volumes)
+        except Exception as exc:  # noqa: BLE001
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
+        finally:
+            if source is not None:
+                try:
+                    source.close()  # 关闭浏览器兜底实例
+                except Exception:  # noqa: BLE001
+                    pass
+            self.finished_run.emit()
+
 
 class _Wenku8CatalogWorker(QThread):
     """文库8目录后台加载（仅分卷面板用）。
@@ -415,7 +464,8 @@ class DownloadDialog(QDialog):
         badges = QHBoxLayout()
         badges.setSpacing(6)
         src = str(book.get("source", "") or "")
-        src_badge = QLabel({"wenku8": "文库8", "fanqie": "番茄", "qimao": "七猫"}.get(src, src or "书籍"))
+        src_badge = QLabel({"wenku8": "文库8", "fanqie": "番茄", "qimao": "七猫",
+                            "bilinovel": "哔哩"}.get(src, src or "书籍"))
         src_badge.setObjectName("dlBadgeSrc")
         badges.addWidget(src_badge)
         if book.get("chapter_count"):
@@ -548,7 +598,8 @@ class DownloadDialog(QDialog):
             lay.addWidget(grp)
             self._official_group = grp
 
-        # ===== 封面高清化（文库8：Bangumi 严格匹配常失败，给用户自助通道）=====
+        # ===== 封面高清化（文库8 / 哔哩：对本书自带封面做 AI 超分）=====
+        # 文库8 因 Bangumi 严格匹配常失败、哔哩自带封面偏模糊，都给用户自助通道。
         self._hd_group = None
         self.hd_cover_path = ""          # 本次下载用的清晰化封面本地路径
         self.hd_source_path = ""         # 本书自带封面原图（头图线程缓存，供一键清晰化）
@@ -558,7 +609,7 @@ class DownloadDialog(QDialog):
         self.hd_url_edit = None
         self.hd_progress = None
         self._hd_worker = None       # 正在运行的清晰化线程，关闭弹窗时安全断连
-        if str(book.get("source", "") or "") == "wenku8":
+        if str(book.get("source", "") or "") in ("wenku8", "bilinovel"):
             from . import cover_hd as _chd
             grp = QGroupBox(tr("dlg.hd_group"))
             g_lay = QVBoxLayout(grp)
@@ -935,17 +986,23 @@ class DownloadDialog(QDialog):
             QPushButton#hdMoreToggle:hover { color: #c4b5e8; }
         """)
 
-    # ---------- 分卷导出（仅文库8） ----------
+    # ---------- 分卷导出（文库8 / 哔哩轻小说） ----------
     def _build_volume_panel(self, parent_layout: QVBoxLayout) -> None:
-        """文库8专属分卷面板；其他书源直接返回，界面零变化。"""
+        """文库8 / 哔哩轻小说分卷面板；其他书源直接返回，界面零变化。
+
+        哔哩为单独适配版：面板与文库8完全一致（整本 / 按卷分文件 / 仅所选卷），
+        只把目录来源换成 BiliBookSource，正文由书源缓存保证只抓一次。
+        """
         self._volume_group = None
         self._vol_tree = None
         self._vol_mode_group = None
         self._vol_radio_whole = None
-        if str(self.book.get("source", "") or "") != "wenku8":
+        source_key = str(self.book.get("source", "") or "")
+        if source_key not in ("wenku8", "bilinovel"):
             return
+        source_label = "文库8" if source_key == "wenku8" else "哔哩轻小说"
 
-        grp = QGroupBox("分卷导出（文库8）")
+        grp = QGroupBox(f"分卷导出（{source_label}）")
         g_lay = QVBoxLayout(grp)
 
         # 三种模式：单选，默认整本（与旧行为一致）
@@ -983,7 +1040,10 @@ class DownloadDialog(QDialog):
         # 不设 QObject parent：由本对话框手动管理其生命周期（closeEvent 中
         # requestInterruption + wait + deleteLater），避免 Qt 对象树提前析构
         # 造成 "shared QObject was deleted directly"。
-        worker = _Wenku8CatalogWorker(self.book.get("id", ""))
+        # 按书源选 worker：文库8用 Wenku8BookSource，哔哩用 BiliBookSource。
+        worker_cls = (_Wenku8CatalogWorker if source_key == "wenku8"
+                      else _BiliCatalogWorker)
+        worker = worker_cls(self.book.get("id", ""))
         worker.loaded.connect(self._on_volume_catalog)
         worker.failed.connect(self._on_volume_catalog_failed)
         worker.finished_run.connect(self._on_volume_worker_done)

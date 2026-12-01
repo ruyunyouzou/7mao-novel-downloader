@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
 
@@ -30,8 +30,16 @@ from . import chapterlog, restore, fontmap
 from .browser import BrowserFallback
 from .chapterlog import ShuffleParams
 
-_SITE = "https://www.bilinovel.com"
-_SITE_ALT = "https://www.bilinovel.net"
+# 候选域名：.net 实测可达，.com 在国内网络常超时，linovelib 为 301 兜底。
+# 默认走 .net；单个域名失败时在 _get() 中自动切换，避免整本下载卡死。
+_SITE_CANDIDATES = (
+    "https://www.bilinovel.net",
+    "https://www.bilinovel.com",
+    "https://www.linovelib.com",
+)
+_SITE = _SITE_CANDIDATES[0]
+_SITE_ALT = _SITE_CANDIDATES[1]  # 兼容旧代码引用
+_CANDIDATE_HOSTS = frozenset(urlsplit(s).netloc for s in _SITE_CANDIDATES)
 _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 
@@ -72,12 +80,15 @@ class BiliBookSource(BookSource):
     def __init__(self, use_browser_fallback: bool = True,
                  browser_headless: bool = True) -> None:
         self.base_url = _SITE
+        self._base_url_index = 0
         self._limiter = BiliRateLimiter(15, 60.0)
         self._img_limiter = BiliRateLimiter(10, 60.0)
         self._chapterlog_cache: Dict[str, Optional[str]] = {}
         self._param_cache: Dict[Tuple[int, int], Optional[ShuffleParams]] = {}
         self._detail_cache: Dict[str, Dict] = {}
         self._catalog_cache: Dict[str, List[Dict]] = {}
+        # 正文缓存：分卷导出时多次 build_txt 复用同一份正文，全书只抓一次网络
+        self._text_cache: Dict[str, str] = {}
         self._lock = threading.RLock()
         self._use_browser = use_browser_fallback and BrowserFallback.available()
         self._browser = BrowserFallback(headless=browser_headless) if self._use_browser else None
@@ -102,6 +113,29 @@ class BiliBookSource(BookSource):
         })
         return s
 
+    def _switch_domain(self, url: str,
+                       session: Optional[requests.Session] = None) -> str:
+        """请求失败后切到下一个候选域名，返回改写后的 URL。
+
+        只改写站点自身域名；图片/第三方域名（如 img.bilinovel.com）保持原样，
+        避免把插图地址错误换成主站域名导致 404。
+        """
+        parts = urlsplit(url)
+        if parts.netloc not in _CANDIDATE_HOSTS:
+            return url
+        for offset in range(1, len(_SITE_CANDIDATES) + 1):
+            idx = (self._base_url_index + offset) % len(_SITE_CANDIDATES)
+            host = urlsplit(_SITE_CANDIDATES[idx]).netloc
+            if host == parts.netloc:
+                continue
+            self._base_url_index = idx
+            self.base_url = _SITE_CANDIDATES[idx]
+            if session is not None:
+                session.headers.update({"Referer": self.base_url + "/"})
+            return urlunsplit((parts.scheme, host, parts.path,
+                               parts.query, parts.fragment))
+        return url
+
     def _get(self, session: requests.Session, url: str,
              image: bool = False, retries: int = 3) -> requests.Response:
         limiter = self._img_limiter if image else self._limiter
@@ -117,8 +151,11 @@ class BiliBookSource(BookSource):
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if attempt < retries - 1:
+                    switched = self._switch_domain(url, session)
+                    if switched != url:
+                        url = switched
                     time.sleep(1.5 * (attempt + 1))
-        raise BiliError(f"请求失败 {url}: {last_error}")
+        raise BiliError(f"请求失败（已尝试备用域名）{url}: {last_error}")
 
     # ---------------------------------------------------------------- 详情
 
@@ -293,18 +330,32 @@ class BiliBookSource(BookSource):
     # ---------------------------------------------------------------- 正文
 
     @staticmethod
-    def _parse_pagination(page_html: str) -> Optional[str]:
+    def _parse_pagination(page_html: str, base: str = "") -> Optional[str]:
         match = _PAGE_URL_RE.search(page_html)
         if not match:
             return None
         next_url = match.group(2)
-        return urljoin(_SITE, next_url) if next_url else None
+        # 基于当前页 URL 解析，避免写死某个域名后翻页又跳回超时域名
+        return urljoin(base or _SITE, next_url) if next_url else None
+
+    @staticmethod
+    def _chapter_cache_key(chapter: Dict) -> str:
+        """正文缓存 key：优先章节 URL（含章节 ID），其次 id，最后 index。"""
+        return (str(chapter.get("url") or "") or str(chapter.get("id") or "")
+                or str(chapter.get("index", "")))
 
     def chapter_text(self, ctx, chapter: Dict, session, report) -> str:
-        """抓一章正文（含分页），走「算法还原 → 浏览器兜底」融合路径。"""
+        """抓一章正文（含分页），走「算法还原 → 浏览器兜底」融合路径。
+
+        命中缓存直接返回（分卷导出多次 build_txt 时正文只抓一次网络）。
+        """
         url = str(chapter.get("url") or "")
         if not url:
             return ""
+        cache_key = self._chapter_cache_key(chapter)
+        with self._lock:
+            if cache_key in self._text_cache:
+                return self._text_cache[cache_key]
         # chapterlog.js 的 seed 依赖「章节 ID」，必须先从 /novel/{book}/{chapter}.html
         # 里取第二段；normalize_id 取的是小说 ID，只在纯小说 URL 时兜底。
         cid = _CHAPTER_ID_IN_URL.search(url)
@@ -334,7 +385,7 @@ class BiliBookSource(BookSource):
                 clean = restore.extract_text(html, clean_ads=True)
             if clean:
                 html_parts.append(clean)
-            next_url = self._parse_pagination(html)
+            next_url = self._parse_pagination(html, next_url or self.base_url)
             page_count += 1
 
         text = "\n\n".join(html_parts)
@@ -353,6 +404,9 @@ class BiliBookSource(BookSource):
                 img_url = self._fix_img(img.get("data-src") or img.get("src"))
                 if img_url:
                     text += "\n" + _IMG_MARK.format(img_url)
+        if text:
+            with self._lock:
+                self._text_cache[cache_key] = text
         return text
 
     # ---------------------------------------------------------------- 预取
@@ -363,48 +417,97 @@ class BiliBookSource(BookSource):
         return nullcontext(None)
 
     def prefetch_texts(self, ctx, catalog, session, on_progress=None):
-        """低并发并发抓正文（复用番茄的自适应重试思路）。"""
+        """低并发并发抓正文（复用番茄的自适应重试思路）。
+
+        已缓存章节直接复用（分卷导出二次 build_txt 时正文不重复抓）。
+        """
         from concurrent.futures import ThreadPoolExecutor, as_completed
         total = len(catalog)
-        if total <= 1:
-            values = [self.chapter_text(ctx, ch, session, None) for ch in catalog]
+        if total == 0:
+            return []
+        # 分离命中缓存 / 需要抓取的章节
+        with self._lock:
+            cached = {i: self._text_cache[self._chapter_cache_key(catalog[i])]
+                      for i in range(total)
+                      if self._chapter_cache_key(catalog[i]) in self._text_cache}
+        pending = [i for i in range(total) if i not in cached]
+
+        def done_report(n):
             if on_progress:
-                on_progress(total, total)
-            return values
+                on_progress(min(n, total), total)
 
-        workers = min(4, max(1, total))  # 保守并发，配合 15/min 限流
-        results: Dict[int, str] = {}
-        done = [0]
+        if not pending:
+            done_report(total)
+            return [cached.get(i, "") for i in range(total)]
 
-        def grab(indices, pool):
-            got = {}
-            fmap = {pool.submit(self.chapter_text, ctx, catalog[i], session, None): i
-                    for i in indices}
-            for fut in as_completed(fmap):
-                idx = fmap[fut]
+        results: Dict[int, str] = dict(cached)
+        done_count = [len(cached)]
+
+        if len(pending) <= 1:
+            for i in pending:
                 try:
-                    got[idx] = fut.result() or ""
+                    results[i] = self.chapter_text(ctx, catalog[i], session, None) or ""
                 except Exception:  # noqa: BLE001
-                    got[idx] = ""
-                done[0] += 1
-                if on_progress:
-                    on_progress(min(done[0], total), total)
-            return got
+                    results[i] = ""
+                done_count[0] += 1
+                done_report(done_count[0])
+        else:
+            workers = min(4, max(1, len(pending)))  # 保守并发，配合 15/min 限流
 
-        pool = ThreadPoolExecutor(max_workers=workers)
-        try:
-            results.update(grab(range(total), pool))
-        finally:
-            pool.shutdown(wait=True)
-        # 补抓失败章节
-        failed = [i for i in range(total) if not results.get(i)]
-        if failed:
+            def grab(indices, pool):
+                got = {}
+                fmap = {pool.submit(self.chapter_text, ctx, catalog[i], session, None): i
+                        for i in indices}
+                for fut in as_completed(fmap):
+                    idx = fmap[fut]
+                    try:
+                        got[idx] = fut.result() or ""
+                    except Exception:  # noqa: BLE001
+                        got[idx] = ""
+                    done_count[0] += 1
+                    done_report(done_count[0])
+                return got
+
+            pool = ThreadPoolExecutor(max_workers=workers)
+            try:
+                results.update(grab(pending, pool))
+            finally:
+                pool.shutdown(wait=True)
+            # 补抓失败章节
+            failed = [i for i in pending if not results.get(i)]
             for i in failed:
                 try:
                     results[i] = self.chapter_text(ctx, catalog[i], session, None) or ""
                 except Exception:  # noqa: BLE001
                     results[i] = ""
         return [results.get(i, "") for i in range(total)]
+
+    def prefetch_book(self, book_id: str, session, on_progress=None):
+        """全书预取一次，正文写入缓存，供多卷导出复用。
+
+        返回 ``(detail, catalog, texts)``，texts 与 catalog 一一对应。
+        """
+        detail = self.fetch_detail(book_id, session)
+        catalog = self.fetch_catalog(book_id, session)
+        texts = self.prefetch_texts(None, catalog, session, on_progress)
+        return detail, catalog, texts
+
+    def image_urls_in(self, texts) -> List[str]:
+        """汇总给定正文列表里的全部插图 URL（去重、保序）。"""
+        mark = re.compile(r"\[\[WENKU8IMG:([^\]]+)\]\]")
+        seen, out = set(), []
+        for text in texts or []:
+            for m in mark.finditer(str(text or "")):
+                u = str(m.group(1) or "").strip()
+                if u and u not in seen:
+                    seen.add(u)
+                    out.append(u)
+        return out
+
+    def missing_images(self, texts=None) -> List[str]:
+        """返回仍未下载成功的插图 URL（缓存里没有的）。"""
+        wanted = self.image_urls_in(texts) if texts is not None else list(self._image_cache)
+        return [u for u in wanted if not self._image_cache.get(u)]
 
     # ---------------------------------------------------------------- 图片
 

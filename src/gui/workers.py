@@ -24,8 +24,13 @@ def _search_by_source(keyword: str, tab: str = "0", page: int = 1,
         from gui.wenku8_core.wenku8_search import search_wenku8
         return search_wenku8(keyword, page=page)
     if source in ("bilinovel", "bili", "linovelib"):
-        from gui.bili_core import search_bilinovel
-        return search_bilinovel(keyword, page=page)
+        # 用户手动搜索已在主界面改走内嵌浏览器（过验证码）；这里只服务
+        # 首屏推荐等后台场景。验证码/域名失败时静默返回空，不弹窗打扰。
+        from gui.bili_core import search_bilinovel, BiliSearchError
+        try:
+            return search_bilinovel(keyword, page=page)
+        except BiliSearchError:
+            return []
     return search_books(keyword, tab=tab, page=page)
 
 
@@ -65,6 +70,15 @@ class SearchWorker(QThread):
                 self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001
             if not self.isInterruptionRequested():
+                # 哔哩搜索多域名兜底失败时已给出完整中文提示，直接透传，
+                # 不再叠加「搜索异常:」前缀造成误导
+                try:
+                    from gui.bili_core import BiliSearchError
+                    if isinstance(exc, BiliSearchError):
+                        self.failed.emit(str(exc))
+                        return
+                except ImportError:
+                    pass
                 self.failed.emit(f"搜索异常: {exc}")
         finally:
             # 线程体已走完，此时回收对象才安全（不会 "Destroyed while running"）

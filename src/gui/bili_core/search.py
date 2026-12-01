@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
 """哔哩轻小说搜索内核。
 
-站点搜索页：``https://www.bilinovel.com/search.html?searchkey={keyword}``
+站点搜索页：``https://www.bilinovel.net/search.html?searchkey={keyword}``
+
+``www.bilinovel.com`` 在国内网络经常超时，因此这里不再写死单一域名，
+而是按候选顺序逐个尝试（优先实测可达的 ``.net``），全部失败时抛出
+带域名清单的中文错误，避免用户只看到一句 "Connection timed out"。
 
 解析选择器来自 novelpackager(bilinovel) 的公开实现：
 - 列表容器：``body > div.page.page-finish > div > div.module > ol``
@@ -19,25 +23,39 @@ from __future__ import annotations
 
 import re
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
 
-_SEARCH_URL = "https://www.bilinovel.com/search.html"
+# 候选域名：.net 实测可达；.com 常超时；linovelib 301 跳转到可用站点。
+_SEARCH_URLS = (
+    "https://www.bilinovel.net/search.html",
+    "https://www.bilinovel.com/search.html",
+    "https://www.linovelib.com/search.html",
+)
+_SEARCH_URL = _SEARCH_URLS[0]  # 兼容旧代码对该常量的引用
 _NOVEL_RE = re.compile(r"/novel/(\d+)\.html")
 _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 
 
-def _session() -> requests.Session:
+class BiliSearchError(RuntimeError):
+    """哔哩搜索失败（所有候选域名均不可用等）。"""
+
+
+class BiliCaptchaError(BiliSearchError):
+    """站点要求图片验证码，程序化搜索无法自动通过。"""
+
+
+def _session(referer: Optional[str] = None) -> requests.Session:
     s = requests.Session()
     s.headers.update({
         "User-Agent": _UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
         "Cookie": "night=0",
-        "Referer": "https://www.bilinovel.com/",
+        "Referer": referer or f"https://{urlsplit(_SEARCH_URLS[0]).netloc}/",
     })
     return s
 
@@ -52,6 +70,13 @@ def _fix_img(url: str, base_url: str) -> str:
     if not text.startswith("http"):
         return urljoin(base_url, text)
     return text.replace("https://https://", "https://")
+
+
+def is_captcha_page(html: str) -> bool:
+    """识别站点的「搜索验证」页（图片验证码）。"""
+    text = html or ""
+    return ("search_challenge" in text and "验证码" in text) or \
+        "<h1>搜索验证</h1>" in text
 
 
 def parse_search_html(html: str, base_url: str = _SEARCH_URL) -> Tuple[List[Dict[str, Any]], str]:
@@ -144,34 +169,90 @@ def _detail_to_result(url: str, session: requests.Session) -> Dict[str, Any]:
     }
 
 
-def search_bilinovel(keyword: str, page: int = 1, timeout: int = 20,
-                     session: Optional[requests.Session] = None) -> List[Dict[str, Any]]:
-    """按关键词搜索哔哩轻小说，``page`` 从 1 开始。"""
-    own_session = session is None
-    sess = session or _session()
-    target = max(1, int(page or 1))
-    url = f"{_SEARCH_URL}?searchkey={quote(str(keyword or '').strip())}"
-    visited = 0
-    try:
-        while url and visited < target and visited < 50:
+def _try_domains(keyword: str, timeout: int,
+                 session: Optional[requests.Session]) -> Tuple[Optional[requests.Session],
+                                                                Optional[requests.Response], str,
+                                                                List[str], Optional[Exception]]:
+    """依次尝试候选域名，返回首个可用响应。
+
+    返回 ``(session, response, 首页 URL, 已尝试域名, 最后一次异常)``。
+    """
+    own = session is None
+    sess: Optional[requests.Session] = session
+    tried: List[str] = []
+    last_error: Optional[Exception] = None
+    kw = quote(str(keyword or "").strip())
+
+    for search_url in _SEARCH_URLS:
+        host = urlsplit(search_url).netloc
+        tried.append(host)
+        if sess is None:
+            sess = _session(referer=f"https://{host}/")
+        else:
+            # 外部传入的 session：Referer 跟随当前域名，避免跨站校验失败
+            sess.headers.update({"Referer": f"https://{host}/"})
+        url = f"{search_url}?searchkey={kw}"
+        try:
             resp = sess.get(url, timeout=timeout, allow_redirects=True)
             resp.raise_for_status()
-            final_url = str(resp.url or url)
+            return sess, resp, str(resp.url or url), tried, None
+        except Exception as exc:  # noqa: BLE001 - 逐域名兜底，记录最后错误
+            last_error = exc
+            # 失败域名不留 cookie / 连接池，换域名前重建 session
+            if own and sess is not None:
+                sess.close()
+                sess = None
+    return sess, None, "", tried, last_error
 
-            # 唯一命中时直接跳详情页
-            if _NOVEL_RE.search(final_url):
+
+def search_bilinovel(keyword: str, page: int = 1, timeout: int = 20,
+                     session: Optional[requests.Session] = None) -> List[Dict[str, Any]]:
+    """按关键词搜索哔哩轻小说，``page`` 从 1 开始。
+
+    首页请求按候选域名逐个兜底；翻页链接由 ``parse_search_html`` 基于
+    命中的域名生成，因此后续页会自然沿用可用域名。全部域名失败时抛出
+    :class:`BiliSearchError`，文案包含已尝试的域名清单。
+    """
+    own_session = session is None
+    target = max(1, int(page or 1))
+    sess, resp, first_url, tried, last_error = _try_domains(keyword, timeout, session)
+
+    if resp is None:
+        detail = f"（最后错误：{last_error}）" if last_error is not None else ""
+        raise BiliSearchError(
+            "哔哩搜索失败：已尝试 " + " / ".join(tried)
+            + "，均无法连接" + detail + "。请检查网络或稍后重试。"
+        )
+
+    # 站点对搜索加了图片验证码：能连通但返回的是验证页而非结果。
+    # 明确提示用户，避免默默返回空列表让人误以为"没有这本书"。
+    if is_captcha_page(resp.text):
+        raise BiliCaptchaError(
+            "哔哩站点当前要求图片验证码，自动搜索暂时无法通过。"
+            "可在浏览器打开 https://www.bilinovel.net 手动搜索，"
+            "或直接粘贴书籍链接用本软件下载。"
+        )
+
+    try:
+        assert sess is not None
+        visited = 0
+        while resp is not None and visited < target and visited < 50:
+            current_url = str(resp.url or first_url)
+            # 唯一命中时站点会直接跳详情页
+            if _NOVEL_RE.search(current_url):
                 if visited == target - 1:
-                    return [_detail_to_result(final_url, sess)]
+                    return [_detail_to_result(current_url, sess)]
                 return []
 
-            results, next_url = parse_search_html(resp.text, final_url)
+            results, next_url = parse_search_html(resp.text, current_url)
             visited += 1
             if visited >= target:
                 return results
             if not next_url:
                 return []
-            url = next_url
+            resp = sess.get(next_url, timeout=timeout, allow_redirects=True)
+            resp.raise_for_status()
         return []
     finally:
-        if own_session:
+        if own_session and sess is not None:
             sess.close()

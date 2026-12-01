@@ -140,6 +140,7 @@ class TitleBar(QWidget):
     theme_toggled = Signal(bool)  # True=深色
     account_clicked = Signal()    # 点击「账号」入口
     wenku8_clicked = Signal()     # 点击「文库8登录」入口
+    bili_clicked = Signal()       # 点击「哔哩验证」入口
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -187,6 +188,18 @@ class TitleBar(QWidget):
         self.wenku8_btn.clicked.connect(self.wenku8_clicked.emit)
         layout.addWidget(self.wenku8_btn)
 
+        # 哔哩轻小说验证入口（内嵌浏览器过一次验证码，之后搜索免验证）
+        self.bili_btn = QPushButton(tr("titlebar.bili_verify"))
+        self.bili_btn.setToolTip(tr("titlebar.bili_tip"))
+        self.bili_btn.setStyleSheet(f"""
+            QPushButton {{ background-color: transparent; color: {ACCENT};
+                           border: 1px solid {ACCENT}; border-radius: 8px;
+                           padding: 5px 12px; font-size: 12px; font-weight: bold; }}
+            QPushButton:hover {{ background-color: {ACCENT}; color: #1a1a1a; }}
+        """)
+        self.bili_btn.clicked.connect(self.bili_clicked.emit)
+        layout.addWidget(self.bili_btn)
+
         layout.addStretch()
 
         # 版本号
@@ -229,6 +242,8 @@ class TitleBar(QWidget):
         self.account_btn.setToolTip(tr("titlebar.account_tip"))
         self.wenku8_btn.setText(tr("titlebar.wenku8_login"))
         self.wenku8_btn.setToolTip(tr("titlebar.wenku8_tip"))
+        self.bili_btn.setText(getattr(self, "_bili_label", None) or tr("titlebar.bili_verify"))
+        self.bili_btn.setToolTip(tr("titlebar.bili_tip"))
         self.theme_btn.setToolTip(tr("titlebar.theme_tip"))
         self.ver_label.setText(tr("titlebar.version", v=VERSION_LABEL))
 
@@ -239,6 +254,11 @@ class TitleBar(QWidget):
     def set_wenku8_label(self, text: str) -> None:
         """根据文库8登录态更新入口文案（已登录/登录）。"""
         self.wenku8_btn.setText(text)
+
+    def set_bili_label(self, text: str) -> None:
+        """根据哔哩验证态更新入口文案（已验证/验证）。"""
+        self._bili_label = text
+        self.bili_btn.setText(text)
 
     def refresh_theme(self, dark: bool) -> None:
         """标题栏跟随深浅主题（自身内联样式表优先级高于全局 QSS）。"""
