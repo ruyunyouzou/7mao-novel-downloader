@@ -31,6 +31,33 @@ class BiliNovelDownloader(DownloaderBase):
         return source in ("bilinovel", "bili", "linovelib", "哔哩轻小说")
 
     @staticmethod
+    def _apply_speedup(kwargs, source, book_id, session) -> None:
+        """把任务级「提速」控制器接到本次下载的 source 上。
+
+        仅当任务卡片开启提速时 kwargs 才带控制器；未开启则完全不介入，
+        限流器保持内核原值。控制器异常一律吞掉，绝不影响下载成功。
+        """
+        ctrl = kwargs.get("speedup_controller")
+        if ctrl is None:
+            return
+        try:
+            from gui.bili_core import speedup as S
+            source.attach_speedup(ctrl, fresh_run=True)
+            if getattr(ctrl, "enabled", False):
+                # 只下载少量章节时，探测开销大于收益：直接套安全档，
+                # 429 回退兜底照常生效，避免小任务反而变慢。
+                start = int(kwargs.get("start_chapter") or 0)
+                end = int(kwargs.get("end_chapter") or 0)
+                count = (end - start + 1) if (start and end and end >= start) else end
+                if 0 < count < 10:
+                    ctrl.probe_and_enable(lambda: S.SAFE_GAP)
+                else:
+                    ctrl.probe_and_enable(
+                        lambda: S.probe_bili_tolerance(source, session, book_id))
+        except Exception:  # noqa: BLE001 - 提速是增强项，失败必须回退原速
+            pass
+
+    @staticmethod
     def _hd_cover_bytes(kwargs, source, book_id, session) -> bytes:
         """取本次下载的封面字节：优先 AI 超分后的本地图，否则源站封面。
 
@@ -138,6 +165,7 @@ class BiliNovelDownloader(DownloaderBase):
 
         source = BiliBookSource()
         session = source._session()
+        self._apply_speedup(kwargs, source, book_id, session)
         base_tpl = str(kwargs.get("filename_template") or "")
 
         def _prefetch_progress(done, total):
@@ -352,6 +380,7 @@ class BiliNovelDownloader(DownloaderBase):
 
         source = BiliBookSource()
         session = source._session()
+        self._apply_speedup(kwargs, source, book_id, session)
         try:
             cover = self._hd_cover_bytes(kwargs, source, book_id, session)
             result = build_txt(

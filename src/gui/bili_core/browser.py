@@ -56,6 +56,10 @@ class BrowserFallback:
         self._page = None
         self._lock = threading.Lock()
         self._failed = False  # 启动失败后不再重试
+        # 熔断：浏览器启动了但连续取不到有效 DOM 时，本次会话内不再尝试，
+        # 避免每个异常章节都白等两次超时（实测单次 process 可达 20 秒）。
+        self._consecutive_failures = 0
+        self._disabled = False
 
     @staticmethod
     def available() -> bool:
@@ -85,8 +89,27 @@ class BrowserFallback:
                 self.close()
                 return False
 
+    #: 连续多少次拿不到有效 DOM 后熔断（一次 process 内部已有 2 段超时）
+    _FAIL_THRESHOLD = 2
+
     def process(self, html: str, timeout_ms: int = 10000) -> Optional[str]:
-        """执行脚本并清理隐藏元素，返回处理后的完整 HTML；失败返回 None。"""
+        """执行脚本并清理隐藏元素，返回处理后的完整 HTML；失败返回 None。
+
+        连续失败达到阈值后熔断：本会话内直接返回 None，不再白等超时。
+        """
+        if self._disabled:
+            return None
+        result = self._process_once(html, timeout_ms=timeout_ms)
+        if result is None:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= self._FAIL_THRESHOLD:
+                self._disabled = True
+        else:
+            self._consecutive_failures = 0
+        return result
+
+    def _process_once(self, html: str, timeout_ms: int = 10000) -> Optional[str]:
+        """单次浏览器处理（不含熔断统计）。"""
         if not self._ensure():
             return None
         prepared = html.replace("window.location.replace", "console.log")

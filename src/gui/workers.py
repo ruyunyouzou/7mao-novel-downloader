@@ -183,6 +183,7 @@ class DownloadWorker(QThread):
         fmt: str = "txt",
         parent=None,
         options: Optional[Dict[str, Any]] = None,
+        speedup_controller=None,
     ) -> None:
         super().__init__(parent)
         self.downloader = downloader
@@ -190,6 +191,8 @@ class DownloadWorker(QThread):
         self.save_path = save_path
         self.fmt = fmt
         self.options: Dict[str, Any] = options or {}
+        # 哔哩专用：任务级提速控制器（其他书源为 None，参数不会传给内核）
+        self.speedup_controller = speedup_controller
         self._mutex = QMutex()
         self._paused = False
         self._cancelled = False
@@ -290,6 +293,9 @@ class DownloadWorker(QThread):
             retry = int(extra.pop("_retry", 0) or 0)  # 失败自动重试次数（不传给内核）
             extra.setdefault("title", self.book_info.get("title", ""))
             extra.setdefault("author", self.book_info.get("author", ""))
+            # 仅哔哩任务携带控制器；其他内核不会收到这个 kwarg
+            if self.speedup_controller is not None:
+                extra["speedup_controller"] = self.speedup_controller
 
             result = None
             for attempt in range(retry + 1):

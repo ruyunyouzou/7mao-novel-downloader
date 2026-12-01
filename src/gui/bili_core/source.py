@@ -61,6 +61,11 @@ class BiliRateLimiter:
         self._last = 0.0
         self._lock = threading.Lock()
 
+    def set_gap(self, gap: float) -> None:
+        """动态改写间隔（提速开关用）。下一次 wait() 立即按新值执行。"""
+        with self._lock:
+            self.gap = max(0.0, float(gap))
+
     def wait(self) -> None:
         with self._lock:
             now = time.monotonic()
@@ -83,6 +88,8 @@ class BiliBookSource(BookSource):
         self._base_url_index = 0
         self._limiter = BiliRateLimiter(15, 60.0)
         self._img_limiter = BiliRateLimiter(10, 60.0)
+        # 下载提速控制器（可选）：未挂载时行为与原版逐次等价
+        self._speedup = None
         self._chapterlog_cache: Dict[str, Optional[str]] = {}
         self._param_cache: Dict[Tuple[int, int], Optional[ShuffleParams]] = {}
         self._detail_cache: Dict[str, Dict] = {}
@@ -138,6 +145,15 @@ class BiliBookSource(BookSource):
                                parts.query, parts.fragment))
         return url
 
+    def attach_speedup(self, controller, *, fresh_run: bool = False) -> None:
+        """挂载下载提速控制器（仅哔哩插件在任务开启提速时调用）。
+
+        控制器未挂载或处于关闭态时，限流器 gap 保持 4.0s，下载行为与旧版一致。
+        """
+        self._speedup = controller
+        if controller is not None:
+            controller.attach_limiter(self._limiter, fresh_run=fresh_run)
+
     def _get(self, session: requests.Session, url: str,
              image: bool = False, retries: int = 3) -> requests.Response:
         limiter = self._img_limiter if image else self._limiter
@@ -147,12 +163,18 @@ class BiliBookSource(BookSource):
             try:
                 resp = session.get(url, timeout=30)
                 if resp.status_code == 429:
+                    # 提速期间撞 429：立刻回退保守值 + 冷却，保证下载最终成功
+                    if self._speedup is not None:
+                        self._speedup.on_429()
                     raise BiliError("HTTP 429 Too Many Requests")
                 resp.raise_for_status()
                 return resp
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
                 if attempt < retries - 1:
+                    # 429 冷却（非 429 的普通失败仍走原来的短退避）
+                    if self._speedup is not None:
+                        self._speedup.wait_cooldown()
                     switched = self._switch_domain(url, session)
                     if switched != url:
                         url = switched
@@ -403,6 +425,26 @@ class BiliBookSource(BookSource):
         return (str(chapter.get("url") or "") or str(chapter.get("id") or "")
                 or str(chapter.get("index", "")))
 
+    @staticmethod
+    def _restore_page(html: str, params, browser) -> str:
+        """还原单页正文：纯算法优先，浏览器仅在算法失败时兜底。
+
+        这是对模块设计初衷的回归——此前每章无条件先跑浏览器，实测在浏览器
+        不可用环境里每次白等两次超时（约 20 秒）却返回 None。
+        """
+        clean = ""
+        if params is not None:
+            clean = restore.extract_text(
+                restore.restore_html(html, params, clean_ads=True), clean_ads=True)
+        if not clean and browser is not None:
+            processed = browser.process(html)
+            if processed:
+                clean = restore.extract_text(processed, clean_ads=True)
+        if not clean:
+            # 最终兜底：仅清理广告，不还原顺序（宁可顺序略乱也不丢正文）
+            clean = restore.extract_text(html, clean_ads=True)
+        return clean
+
     def chapter_text(self, ctx, chapter: Dict, session, report) -> str:
         """抓一章正文（含分页），走「算法还原 → 浏览器兜底」融合路径。
 
@@ -429,19 +471,7 @@ class BiliBookSource(BookSource):
             html = resp.content.decode("utf-8", errors="replace")
             last_html = html
             params = self._params_for(session, int(chapter_id) if chapter_id.isdigit() else 0, html)
-            processed: Optional[str] = None
-            if self._browser is not None:
-                processed = self._browser.process(html)
-            if processed:
-                # 浏览器已执行脚本清理隐藏元素，再做静态广告清理
-                clean = restore.extract_text(processed, clean_ads=True)
-            elif params is not None:
-                # 纯算法：还原段落 + 清理广告/隐藏诱饵
-                clean = restore.extract_text(
-                    restore.restore_html(html, params, clean_ads=True), clean_ads=True)
-            else:
-                # 兜底兜底：仅清理广告，不还原顺序（宁可顺序略乱也不丢正文）
-                clean = restore.extract_text(html, clean_ads=True)
+            clean = self._restore_page(html, params, self._browser)
             if clean:
                 html_parts.append(clean)
             # 传入当前页 URL：_parse_pagination 据此区分「本章分页」与「下一章导航」
