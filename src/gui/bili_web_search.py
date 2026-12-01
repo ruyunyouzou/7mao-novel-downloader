@@ -157,9 +157,11 @@ class BiliVerifyDialog(QDialog):
         self.search_edit = QLineEdit("", self)
         self.search_edit.setPlaceholderText("输入书名 / 作者 / 标签")
         self.search_btn = QPushButton("搜索", self)
+        self.retry_btn = QPushButton("重试加载", self)
         self.close_btn = QPushButton("关闭", self)
         bar.addWidget(self.search_edit)
         bar.addWidget(self.search_btn)
+        bar.addWidget(self.retry_btn)
         bar.addWidget(self.close_btn)
         root.addLayout(bar)
 
@@ -175,9 +177,18 @@ class BiliVerifyDialog(QDialog):
         self.search_btn.clicked.connect(self._do_search)
         self.search_edit.returnPressed.connect(self._do_search)
         self.close_btn.clicked.connect(self.close)
+        self.retry_btn.clicked.connect(self._retry)
         self.webpage.loadFinished.connect(self._on_loaded)
 
-        self.view.setUrl(QUrl(self.base + "/"))
+        # 加载超时看门狗：WebEngine 在某些环境会因 GPU / 网络问题既不触发
+        # loadFinished 也不显示错误，页面白屏且无提示（用户「等几小时没反应」）。
+        # 超时后给出可见提示 + 重试按钮，绝不静默干等，也不弹任何模态框。
+        self._load_timer = QTimer(self)
+        self._load_timer.setSingleShot(True)
+        self._load_timer.timeout.connect(self._on_load_timeout)
+        self._load_url = self.base + "/"
+        self.view.setUrl(QUrl(self._load_url))
+        self._load_timer.start(30000)
 
     def _do_search(self) -> None:
         kw = self.search_edit.text().strip()
@@ -185,10 +196,34 @@ class BiliVerifyDialog(QDialog):
             self.status.setText("请输入关键词")
             return
         self.status.setText(f"正在搜索「{kw}」… 若出现验证码请输入")
-        self.view.setUrl(QUrl(bili_core.build_search_url(self.base, kw, 1)))
+        self._load_url = bili_core.build_search_url(self.base, kw, 1)
+        self.view.setUrl(QUrl(self._load_url))
+        self._load_timer.start(30000)
+
+    def _retry(self) -> None:
+        """重新加载当前页面（白屏 / 加载失败后的手动恢复入口）。"""
+        if self._done:
+            return
+        self.status.setText("正在重新加载…")
+        self.view.setUrl(QUrl(self._load_url))
+        self._load_timer.start(30000)
+
+    def _on_load_timeout(self) -> None:
+        """加载超时：给可见提示，让用户重试或检查网络，不再静默白屏。"""
+        if self._done:
+            return
+        self.status.setText(
+            "页面加载超时（30 秒）。请检查网络后点「重试加载」；"
+            "若反复白屏，可确认 www.bilinovel.net 是否可访问。完成后回到搜索框搜索即可。")
 
     def _on_loaded(self, ok: bool) -> None:
-        if self._done or not ok:
+        if self._done:
+            return
+        self._load_timer.stop()
+        if not ok:
+            self.status.setText(
+                "页面加载失败。请点「重试加载」或检查网络；"
+                "确认 www.bilinovel.net 可访问后回到搜索框搜索即可。")
             return
         self.webpage.toHtml(self._on_html)
 
@@ -210,4 +245,6 @@ class BiliVerifyDialog(QDialog):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._done = True
+        if getattr(self, "_load_timer", None) is not None:
+            self._load_timer.stop()
         super().closeEvent(event)

@@ -1423,6 +1423,26 @@ class MainWindow(QMainWindow):
         self.store.settings_set("bili_verified_at", time.time())
         self._refresh_bili_button()
 
+    def _bili_search_hint(self, message: str) -> None:
+        """哔哩搜索的文字反馈：只写结果区与日志，绝不弹任何模态框。
+
+        用户明确要求：搜索一律在搜索框发起、结果回填主界面；验证做成顶部
+        「哔哩验证」独立入口（像文库8登录）。所以未验证 / 验证过期 / 搜索失败
+        都只在主界面给文字提示，引导用户主动去点顶部入口，不再自动弹验证框或错误框。
+        """
+        try:
+            if hasattr(self, "result_title"):
+                self.result_title.setText("搜索提示")
+            if hasattr(self, "result_hint"):
+                self.result_hint.setText(message)
+            if hasattr(self, "detail_text"):
+                self.detail_text.setPlainText(message)
+            if hasattr(self, "detail_download_btn"):
+                self.detail_download_btn.setEnabled(False)
+        except Exception:  # noqa: BLE001 - 反馈失败不影响搜索主流程
+            pass
+        self.log(message)
+
     def _open_account_dialog(self) -> None:
         """打开账号本地配置对话框（非真实登录）。"""
         from .account_dialog import AccountDialog
@@ -2490,13 +2510,26 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 清理失败不应阻断搜索本身
             pass
 
-    def _start_bili_web_search(self, keyword: str, gen: int,
-                               allow_verify: bool = True) -> None:
-        """用后台隐藏浏览器搜索哔哩（复用验证态，结果自动回填，不弹窗）。
+    def _start_bili_web_search(self, keyword: str, gen: int) -> None:
+        """用后台隐藏浏览器搜索哔哩：复用顶部验证态，结果自动回填，全程不弹窗。
 
-        验证过期时（need_captcha）自动弹一次内嵌验证对话框，用户手动过验证码
-        后自动重试本次搜索；仍失败则不再自动弹窗，避免死循环。
+        用户明确要求（对齐文库8登录模式）：
+        - 验证是顶部「哔哩验证」独立入口，由用户主动打开完成；
+        - 搜索一律在搜索框发起，结果回填主界面，绝不自动弹验证框。
+        - 未验证 / 验证过期 / 失败，只用主界面文字提示，绝不弹任何模态框。
         """
+        # 前置校验：没有有效验证态就不启动后台浏览器（避免 20 秒空等），
+        # 也不弹验证框——只给文字提示，引导用户主动点顶部「哔哩验证」。
+        if not self._bili_verified_recently():
+            self.search_btn.setEnabled(True)
+            self.refresh_btn.setEnabled(True)
+            self._bili_search_hint(
+                "哔哩轻小说搜索需要先完成一次人工验证（站点有图片验证码）。"
+                "请点击窗口顶部「哔哩验证」按钮，在打开的浏览器里搜索任意关键词、"
+                "手动完成验证码；验证通过后本窗口会自动关闭，"
+                "之后 30 分钟内直接在搜索框搜索即可，结果会显示在这里，不会弹窗。")
+            return
+
         try:
             from .bili_web_search import BiliWebSearch
             worker = BiliWebSearch(keyword, page=getattr(self, "_search_page", 1), parent=self)
@@ -2504,9 +2537,7 @@ class MainWindow(QMainWindow):
             self.log(f"哔哩浏览器搜索不可用：{exc}")
             self.search_btn.setEnabled(True)
             self.refresh_btn.setEnabled(True)
-            QMessageBox.critical(
-                self, tr("search.failed_title"),
-                f"无法打开软件内浏览器搜索：{exc}\n请确认已安装 WebEngine 组件。")
+            self._bili_search_hint(f"无法打开软件内浏览器搜索：{exc}（请确认已安装 WebEngine 组件）")
             return
 
         # 保持引用，避免对象被 GC；结束后清理
@@ -2520,37 +2551,19 @@ class MainWindow(QMainWindow):
             _cleanup()
             if gen != getattr(self, "_search_gen", 0):
                 return
-            self._mark_bili_verified()  # 能拿到结果说明验证态有效
+            self._mark_bili_verified()  # 能拿到结果说明验证态有效，顺手续期
             self._on_search_done(list(results or []), gen)
 
         def _on_need_captcha():
+            # 验证态在搜索途中失效：只提示，绝不弹验证框（用户要的文库8式独立入口）
             _cleanup()
             if gen != getattr(self, "_search_gen", 0):
                 return
-            self.log("哔哩验证已过期，请在内嵌浏览器中重新验证")
-            if not allow_verify:
-                self.search_btn.setEnabled(True)
-                self.refresh_btn.setEnabled(True)
-                self._on_search_failed("哔哩搜索需要重新验证，请点击标题栏「哔哩验证」后重试。", gen)
-                return
-            from .bili_web_search import BiliVerifyDialog
-            dlg = BiliVerifyDialog(parent=self)
-            dlg.verified.connect(self._mark_bili_verified)
-            self._bili_verify_dialog = dlg
-            dlg.exec()  # 模态：用户完成验证码后关闭
-            self._bili_verify_dialog = None
-            if gen != getattr(self, "_search_gen", 0):
-                return
-            from PySide6.QtWidgets import QApplication
-            QApplication.processEvents()
-            if self._bili_verified_recently():
-                self._mark_bili_verified()
-                # 验证完成，自动重试本次搜索（不再自动弹验证框）
-                self._start_bili_web_search(keyword, gen, allow_verify=False)
-            else:
-                self.search_btn.setEnabled(True)
-                self.refresh_btn.setEnabled(True)
-                self._on_search_failed("未完成验证，搜索已取消。", gen)
+            self.search_btn.setEnabled(True)
+            self.refresh_btn.setEnabled(True)
+            self._bili_search_hint(
+                "哔哩验证已过期，本次搜索未出结果。请点击窗口顶部「哔哩验证」按钮，"
+                "在浏览器里重新完成一次验证码，然后回到搜索框再搜一次即可。")
 
         def _on_failed(msg):
             _cleanup()
@@ -2558,7 +2571,8 @@ class MainWindow(QMainWindow):
                 return
             self.search_btn.setEnabled(True)
             self.refresh_btn.setEnabled(True)
-            self._on_search_failed(msg, gen)
+            # 后台搜索失败也只给文字提示，不弹 QMessageBox（对齐不弹窗要求）
+            self._bili_search_hint(f"哔哩搜索失败：{msg}。可点击顶部「哔哩验证」重新验证后再搜。")
 
         worker.finished.connect(_on_finished)
         worker.need_captcha.connect(_on_need_captcha)
