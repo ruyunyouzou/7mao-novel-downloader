@@ -184,3 +184,60 @@ def test_chapter_id_from_url():
     from gui.bili_core.source import _CHAPTER_ID_IN_URL
     m = _CHAPTER_ID_IN_URL.search("https://www.bilinovel.com/novel/999/123.html")
     assert m is not None and m.group(2) == "123"
+
+
+# ---------------------------------------------------------------- 搜索入口
+
+def test_parse_bilinovel_search_html():
+    from gui.bili_core import parse_search_html
+
+    html = """
+    <html><body>
+      <div class="page page-finish"><div><div class="module"><ol>
+        <li><a href="/novel/2388.html">
+          <div class="book-cover"><img data-src="//img.example/2388.jpg"></div>
+          <div class="book-cell">
+            <div class="book-title-x"><h4>测试轻小说</h4></div>
+            <div class="book-meta">
+              <div class="book-meta-l"><span>测试作者</span></div>
+              <div class="book-meta-r"><span><em>奇幻</em><em>完结</em></span></div>
+            </div>
+            <p>这是一段简介。</p>
+          </div>
+        </a></li>
+      </ol></div></div></div>
+      <div id="pagelink"><a class="next" href="/search.html?searchkey=x&amp;page=2">下一页</a></div>
+    </body></html>
+    """
+    results, next_url = parse_search_html(html, "https://www.bilinovel.com/search.html")
+    assert len(results) == 1
+    item = results[0]
+    assert item["id"] == "2388"
+    assert item["title"] == "测试轻小说"
+    assert item["author"] == "测试作者"
+    assert item["intro"] == "这是一段简介。"
+    assert item["cover"] == "https://img.example/2388.jpg"
+    assert item["source"] == "bilinovel"
+    assert item["is_over"] is True
+    assert "page=2" in next_url
+
+
+def test_bilinovel_plugin_group_is_core():
+    from gui.views.plugins_view import _PLUGIN_META
+
+    assert _PLUGIN_META["哔哩轻小说下载内核"][0] == "core"
+    assert _PLUGIN_META["阅读书源内核"][0] == "core"
+
+
+def test_source_list_contains_bilinovel():
+    from gui.main_window import _SOURCE_KEYS
+
+    assert "bilinovel" in _SOURCE_KEYS
+
+
+def test_book_link_detects_bilinovel():
+    from gui.book_link import detect_source, extract_book_id
+
+    url = "https://www.bilinovel.com/novel/2388.html"
+    assert detect_source(url) == "bilinovel"
+    assert extract_book_id(url) == "2388"

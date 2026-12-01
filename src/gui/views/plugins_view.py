@@ -58,6 +58,8 @@ _PLUGIN_META: Dict[str, Tuple[str, str, str]] = {
     "七猫真实下载内核": ("core", "mondstadt", "🐱"),
     "番茄真实下载内核": ("core", "snezhnaya", "🍅"),
     "文库8真实下载内核": ("core", "inazuma", "📖"),
+    "哔哩轻小说下载内核": ("core", "natlan", "📖"),
+    "阅读书源内核": ("core", "nodkrai", "🧭"),
     "使用说明": ("doc", "liyue", "📖"),
     "功能说明": ("doc", "inazuma", "📋"),
     "更新日志": ("doc", "fontaine", "📜"),

@@ -130,15 +130,24 @@ class BiliBookSource(BookSource):
         from bs4 import BeautifulSoup
         resp = self._get(session, f"{self.base_url}/novel/{nid}.html")
         soup = BeautifulSoup(resp.content, "html.parser")
-        title_node = soup.select_one(".book-title")
-        cover_node = soup.select_one(".book-layout img") or soup.select_one(".book-cover img")
-        author_node = soup.select_one(".book-rand-a span") or soup.select_one(".authorname>a")
+        # 选择器对齐 novelpackager(bilinovel) 的公开实现，并保留旧简写兜底
+        title_node = (soup.select_one("#bookDetailWrapper .book-layout .book-cell h1")
+                      or soup.select_one(".book-title"))
+        cover_node = (soup.select_one("#bookDetailWrapper .module-book-cover img")
+                      or soup.select_one(".book-layout img")
+                      or soup.select_one(".book-cover img"))
+        author_node = (soup.select_one("#bookDetailWrapper .book-layout .book-cell > div")
+                       or soup.select_one(".book-rand-a span")
+                       or soup.select_one(".authorname>a"))
         intro_node = soup.select_one("#bookSummary content") or soup.select_one(".book-summary>content")
+        tag_nodes = soup.select("#bookDetailWrapper .book-cell p:nth-child(5) span > *")
         detail = {
             "id": nid,
             "title": title_node.get_text(strip=True) if title_node else f"book_{nid}",
             "author": author_node.get_text(strip=True) if author_node else "",
             "intro": intro_node.get_text("\n", strip=True) if intro_node else "",
+            "tags": " ".join(str(x.get_text(" ", strip=True)) for x in tag_nodes
+                             if x.get_text(strip=True)),
             "cover": self._fix_img(cover_node.get("data-src") or cover_node.get("src"))
                      if cover_node else "",
             "url": f"{self.base_url}/novel/{nid}.html",
@@ -167,11 +176,30 @@ class BiliBookSource(BookSource):
         from bs4 import BeautifulSoup, Tag
         resp = self._get(session, f"{self.base_url}/novel/{nid}/catalog")
         soup = BeautifulSoup(resp.content, "html.parser")
-        items = soup.select(".volume-chapters>li")
-        if not items:
-            raise BiliError("目录获取为空（可能被风控或站点改版）")
-
         catalog: List[Dict] = []
+        seen = set()
+
+        def add_chapter(link, vol: str) -> None:
+            href = str(link.get("href") or "")
+            if not href or "javascript" in href.lower():
+                return
+            url = self._fix_img(href) or urljoin(self.base_url, href)
+            cid_match = _CHAPTER_ID_IN_URL.search(url)
+            cid = cid_match.group(2) if cid_match else ""
+            if cid and cid in seen:
+                return
+            if cid:
+                seen.add(cid)
+            catalog.append({
+                "id": cid or url,
+                "title": link.get_text(" ", strip=True) or f"第{len(catalog) + 1}章",
+                "index": len(catalog) + 1,
+                "url": url,
+                "vol": vol,
+            })
+
+        # 新版站点：目录页平铺 .volume-chapters > li
+        items = soup.select(".volume-chapters>li")
         volume = ""
         for item in items:
             classes = item.get("class") or []
@@ -181,23 +209,39 @@ class BiliBookSource(BookSource):
             if "jsChapter" not in classes:
                 continue
             link = item.find("a")
-            if link is None:
-                continue
-            href = str(link.get("href") or "")
-            if not href or "javascript" in href.lower():
-                continue
-            url = self._fix_img(href) or urljoin(self.base_url, href)
-            cid_match = _CHAPTER_ID_IN_URL.search(url)
-            cid = cid_match.group(2) if cid_match else ""
-            catalog.append({
-                "id": cid or url,
-                "title": link.get_text(" ", strip=True),
-                "index": len(catalog) + 1,
-                "url": url,
-                "vol": volume,
-            })
+            if link is not None:
+                add_chapter(link, volume)
+
+        # novelpackager(bilinovel) 观测到的站点结构：目录页只有卷封面，
+        # 需要进入每卷页面再抓章节链接。
         if not catalog:
-            raise BiliError("目录里没有可下载的章节（可能全是 javascript 占位）")
+            volume_blocks = soup.select("#volumes .catalog-volume") or soup.select(".catalog-volume")
+            for block in volume_blocks:
+                vnode = (block.select_one("ul > li.chapter-bar.chapter-li")
+                         or block.select_one(".chapter-bar"))
+                vol_title = vnode.get_text(" ", strip=True) if vnode else ""
+                vlink = (block.select_one("ul > li.volume-cover.chapter-li > a")
+                         or block.select_one("a[href*='/novel/']"))
+                if vlink is None:
+                    continue
+                vhref = str(vlink.get("href") or "")
+                if not vhref:
+                    continue
+                vurl = self._fix_img(vhref) or urljoin(self.base_url, vhref)
+                try:
+                    vresp = self._get(session, vurl)
+                except Exception:  # noqa: BLE001 - 单卷失败不拖垮整本
+                    continue
+                vsoup = BeautifulSoup(vresp.content, "html.parser")
+                links = vsoup.select(
+                    "#scroll div.page-book-detail div div:nth-child(6) div.catalog-volume ul a")
+                if not links:
+                    links = vsoup.select("div.catalog-volume ul a[href]")
+                for link in links:
+                    add_chapter(link, vol_title)
+
+        if not catalog:
+            raise BiliError("目录获取为空（可能被风控或站点改版）")
         with self._lock:
             self._catalog_cache[nid] = [dict(x) for x in catalog]
         return catalog

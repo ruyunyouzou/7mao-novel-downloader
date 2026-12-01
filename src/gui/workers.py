@@ -23,6 +23,9 @@ def _search_by_source(keyword: str, tab: str = "0", page: int = 1,
     if source == "wenku8":
         from gui.wenku8_core.wenku8_search import search_wenku8
         return search_wenku8(keyword, page=page)
+    if source in ("bilinovel", "bili", "linovelib"):
+        from gui.bili_core import search_bilinovel
+        return search_bilinovel(keyword, page=page)
     return search_books(keyword, tab=tab, page=page)
 
 
@@ -113,6 +116,27 @@ class DetailWorker(QThread):
                     "intro": d.get("intro") or f.get("intro") or "",
                     "degraded": False,
                     "source": "wenku8",
+                }
+            elif self.source in ("bilinovel", "bili", "linovelib"):
+                from gui.bili_core import BiliBookSource
+                src = BiliBookSource()
+                session = src._session()
+                try:
+                    d = src.fetch_detail(str(self.book_id), session)
+                finally:
+                    session.close()
+                    src.close()
+                f = self.fallback or {}
+                info = {
+                    "id": str(self.book_id),
+                    "title": d.get("title") or f.get("title") or f"书 {self.book_id}",
+                    "author": d.get("author") or f.get("author") or "",
+                    "words_num": d.get("words_num") or f.get("words_num") or "未知",
+                    "tags": d.get("tags") or f.get("tags") or "",
+                    "img_url": d.get("cover") or f.get("cover") or "",
+                    "intro": d.get("intro") or f.get("intro") or "",
+                    "degraded": False,
+                    "source": "bilinovel",
                 }
             else:
                 info = get_book_info(self.book_id, fallback=self.fallback)

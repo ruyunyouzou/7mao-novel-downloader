@@ -34,9 +34,10 @@ from .datastore import DataStore
 from .i18n import tr, manager as i18n_manager, LANGUAGES
 
 # 书源下拉框统一映射：索引 <-> 书源 key。新增书源只需在此扩一项与 i18n 键。
-_SOURCE_KEYS = ("qimao", "fanqie", "wenku8")
-_SOURCE_I18N = ("search.source_qimao", "search.source_fanqie", "search.source_wenku8")
-_SOURCE_LABELS = ("七猫", "番茄", "文库8")
+_SOURCE_KEYS = ("qimao", "fanqie", "wenku8", "bilinovel")
+_SOURCE_I18N = ("search.source_qimao", "search.source_fanqie",
+                "search.source_wenku8", "search.source_bilinovel")
+_SOURCE_LABELS = ("七猫", "番茄", "文库8", "哔哩轻小说")
 
 
 def _source_items() -> list:
@@ -125,6 +126,9 @@ class MainWindow(QMainWindow):
         _wenku8_dir = str(self.store.settings_get("wenku8_save_dir", "") or "").strip()
         self.wenku8_save_dir = _wenku8_dir if _wenku8_dir and os.path.isdir(_wenku8_dir) \
             else os.path.join(os.path.expanduser("~"), "文库8小说")
+        _bili_dir = str(self.store.settings_get("bilinovel_save_dir", "") or "").strip()
+        self.bilinovel_save_dir = _bili_dir if _bili_dir and os.path.isdir(_bili_dir) \
+            else os.path.join(os.path.expanduser("~"), "哔哩轻小说")
         # 动效模块读取设置：ui_motion / ui_motion_level / ui_low_power
         motion.bind_settings(lambda k, d: self.store.settings_get(k, d))
         # 通知/提示音模块读取设置
@@ -2429,7 +2433,7 @@ class MainWindow(QMainWindow):
         combo = getattr(self, "source_combo", None)
         cur_key = (_source_key_from_index(combo.currentIndex())
                    if combo is not None else "qimao")
-        multi_source = cur_key in ("fanqie", "wenku8")
+        multi_source = cur_key in ("fanqie", "wenku8", "bilinovel")
         tab = "0" if multi_source else ("1" if self.tab_combo.currentIndex() == 1 else "0")
         # 记录搜索历史（仅七猫搜书模式；番茄/文库8 关键词各自走独立接口）
         if tab == "0" and not multi_source:
@@ -2651,6 +2655,26 @@ class MainWindow(QMainWindow):
                 "score": "",
                 "source": "wenku8",
             }
+        if source == "bilinovel":
+            from gui.bili_core import BiliBookSource
+            src = BiliBookSource()
+            session = src._session()
+            try:
+                d = src.fetch_detail(str(book_id), session)
+            finally:
+                session.close()
+                src.close()
+            return {
+                "id": src.normalize_id(str(book_id)),
+                "title": d.get("title") or f"书 {book_id}",
+                "author": d.get("author") or "",
+                "intro": d.get("intro") or "",
+                "words_num": d.get("words_num") or "",
+                "cover": d.get("cover") or "",
+                "tags": d.get("tags") or "",
+                "score": "",
+                "source": "bilinovel",
+            }
         from .api import get_book_info
         info = get_book_info(str(book_id), fallback=None)
         return {
@@ -2798,7 +2822,8 @@ class MainWindow(QMainWindow):
             if old.isRunning():
                 old.requestInterruption()
         # 番茄/文库8详情走各自内核，七猫仍走详情接口
-        detail_source = book.get("source") if book.get("source") in ("fanqie", "wenku8") else "qimao"
+        detail_source = (book.get("source") if book.get("source") in
+                         ("fanqie", "wenku8", "bilinovel") else "qimao")
         self.detail_worker = DetailWorker(book["id"], book, self, source=detail_source)
 
         def _recycle(w=self.detail_worker):
@@ -3239,6 +3264,8 @@ class MainWindow(QMainWindow):
             return self.fanqie_save_dir
         if key == "wenku8":
             return self.wenku8_save_dir
+        if key in ("bilinovel", "bili", "linovelib"):
+            return self.bilinovel_save_dir
         return self.default_save_dir
 
     def _choose_save_dir(self, source: str = "qimao") -> None:
@@ -3249,6 +3276,8 @@ class MainWindow(QMainWindow):
                        "settings_fanqie_path", "番茄"),
             "wenku8": ("wenku8_save_dir", "wenku8_save_dir", "选择文库8小说保存目录",
                        "settings_wenku8_path", "文库8"),
+            "bilinovel": ("bilinovel_save_dir", "bilinovel_save_dir", "选择哔哩轻小说保存目录",
+                          "settings_bilinovel_path", "哔哩轻小说"),
         }
         cfg_key, attr, title, label_name, label_text = mapping.get(
             key_src, ("default_save_dir", "default_save_dir", "选择七猫小说保存目录",

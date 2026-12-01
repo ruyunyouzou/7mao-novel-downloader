@@ -17,6 +17,7 @@ from .restore import (
     extract_text, clean_ad_nodes,
 )
 from .source import BiliBookSource, BiliError
+from .search import parse_search_html, search_bilinovel
 
 __all__ = [
     "ChapterLogError", "ChapterLogTemplate", "ShuffleParams",
@@ -24,4 +25,5 @@ __all__ = [
     "build_restore_indices", "restore_content", "restore_html",
     "extract_text", "clean_ad_nodes",
     "BiliBookSource", "BiliError",
+    "parse_search_html", "search_bilinovel",
 ]

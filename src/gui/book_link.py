@@ -65,6 +65,10 @@ _WENKU8_HINT = re.compile(
     r"wenku8\.(?:cc|com|net)|轻小说文库|文库8", re.I)
 _WENKU8_BOOK = re.compile(r"/book/(\d+)\.htm", re.I)
 _WENKU8_NOVEL = re.compile(r"/novel/\d+/(\d+)/", re.I)
+# 哔哩轻小说：域名 + /novel/{id}.html 书籍页；章节页 /novel/{book}/{chapter}.html 取书籍 ID
+_BILINOVEL_HINT = re.compile(
+    r"bilinovel\.(?:com|net)|linovelib\.com|哔哩轻小说", re.I)
+_BILINOVEL_BOOK = re.compile(r"/novel/(\d+)(?:/\d+)?\.html", re.I)
 # 番茄 /t/<token> 分享短链（token 为字母数字混合，非书籍 ID，需联网还原）
 _FANQIE_SHORT_LINK = re.compile(r"https?://[^/\s]+/t/[A-Za-z0-9_-]+/?", re.I)
 # 纯数字书 ID：番茄 ID 通常 13~24 位，七猫多为 6~12 位
@@ -76,6 +80,8 @@ def detect_source(text: str) -> str:
     text = (text or "").strip()
     if _FANQIE_HINT.search(text):
         return "fanqie"
+    if _BILINOVEL_HINT.search(text):
+        return "bilinovel"
     if _WENKU8_HINT.search(text):
         return "wenku8"
     if _FANQIE_PURE_ID.match(text):
@@ -118,6 +124,12 @@ def extract_book_id(text: str) -> str:
     if not text:
         return ""
     is_fanqie = bool(_FANQIE_HINT.search(text))
+
+    # 0a) 哔哩轻小说：/novel/{id}.html 取书籍 ID；章节页 /novel/{book}/{chapter}.html 也取书籍 ID
+    if _BILINOVEL_HINT.search(text):
+        m = _BILINOVEL_BOOK.search(text)
+        if m:
+            return m.group(1)
 
     # 0a) 文库8：/book/{id}.htm 或 /novel/{n}/{id}/xxx.htm，优先于通用数字兜底
     if _WENKU8_HINT.search(text):
