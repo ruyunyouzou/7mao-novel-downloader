@@ -28,6 +28,95 @@ _AD_SELECTORS = (
     ".cgo", ".csgo", ".co", ".google-auto-placed", "ins.adsbygoogle", "center",
 )
 
+# ---- 转载/录入声明清洗（复用文库8全书通用规则，仅作用于哔哩内核） ----
+# 哔哩轻小说正文同样来自轻之国度/天使动漫等录入组，每卷首章附带录入组声明：
+# 分隔线 + 作者/插画/译者/扫图/录入/校对 + 免责声明。它不是正文，须删除。
+# 规则不绑定任何书名/人名，按字段标签 + 录入组标记识别，全书通用。
+_CREDIT_LABEL_RE = re.compile(
+    r"^\s*(作者|插图|插画|译者|翻译|图源|扫图|扫瞄|录入|修图|校对|台版|原作|责编|首发|"
+    r"二校|三校|初校|复校|排版|整理|制作|监制|统筹|校对|美编|封面|图源|提供)"
+    r"\s*[：:／/]")
+_CREDIT_MARK_RE = re.compile(
+    r"轻之国度|天使动漫|录入组|汉化组|翻译组|字幕组|仅供个人学习|禁作商业用途|"
+    r"24\s*小时内删除|请(尊重|体谅|理解).{0,24}(扫图|录入|校对|翻译|图源)|"
+    r"转载请.{0,4}保留信息|严禁转载|转载信息|卷首信息|"
+    r"所录入的每一本书里|扫图者有很大一部分功劳|转自|"
+    r"SOSG论坛|轻之国度|light[- ]?novel\.us|www\.sosg\.net")
+_CREDIT_RULE_RE = re.compile(r"^\s*[─—－\-_＝=]{6,}\s*$")
+
+
+def _text_with_breaks(node: Tag) -> str:
+    """提取节点文本，把 <br> 转成换行（保留段落内声明的逐行结构）。"""
+    parts: List[str] = []
+    for child in node.children:
+        if isinstance(child, Tag) and child.name == "br":
+            parts.append("\n")
+        elif isinstance(child, NavigableString):
+            parts.append(str(child))
+        elif isinstance(child, Tag):
+            parts.append(child.get_text())
+    text = "".join(parts)
+    # 每行单独压缩空白，保留换行
+    return "\n".join(_WS_RE.sub(" ", line).strip() for line in text.split("\n")).strip("\n")
+
+
+def _is_credit_line(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return False
+    return bool(_CREDIT_LABEL_RE.match(s) or _CREDIT_MARK_RE.search(s)
+                or _CREDIT_RULE_RE.match(s))
+
+
+def strip_credit_block(lines: List[str]) -> List[str]:
+    """删除录入组「转载信息」块，保留其余正文（全书通用）。
+
+    扫描所有行：找到连续声明行构成的块，当块内同时含「录入组标记」和
+    「字段标签」（或 ≥3 个字段），才判定为声明块整体删除。单行
+    「作者：xxx」或零散标注不会被误删——宁可漏删也不误删正文。
+
+    哔哩的声明常与「插图」标题同段、从第二行才开始，故不能只查章首首行。
+    """
+    n = len(lines)
+    out: List[str] = []
+    i = 0
+    while i < n:
+        if not _is_credit_line(lines[i]):
+            out.append(lines[i])
+            i += 1
+            continue
+        # 收集连续声明行块（允许块内空行）
+        j = i
+        labels: set = set()
+        marks = 0
+        block_start = i
+        while j < n and (j - block_start) < 30:
+            s = lines[j].strip()
+            if not s:
+                k = j + 1
+                while k < n and not lines[k].strip():
+                    k += 1
+                if k < n and _is_credit_line(lines[k]):
+                    j = k
+                    continue
+                break
+            if not _is_credit_line(s):
+                break
+            m = _CREDIT_LABEL_RE.match(s)
+            if m:
+                labels.add(m.group(1))
+            if _CREDIT_MARK_RE.search(s):
+                marks += 1
+            j += 1
+        # 判定块是否真为声明：标记 + 字段，或 3 个以上字段
+        is_credit = (marks >= 1 and len(labels) >= 1) or len(labels) >= 3
+        if is_credit:
+            i = j  # 整块丢弃
+        else:
+            out.append(lines[i])  # 单条零散行保留，不误删正文
+            i += 1
+    return out
+
 
 def is_shuffle_paragraph(node) -> bool:
     """对应 Dart _isShuffleParagraph：非空直接 <p> 元素。"""
@@ -123,8 +212,12 @@ def clean_ad_nodes(content: Tag) -> None:
             node.decompose()
 
 
-def extract_text(html: str, clean_ads: bool = True) -> str:
-    """从章节 HTML 提取纯文本正文（换行分段），供 TXT/EPUB 渲染。"""
+def extract_text(html: str, clean_ads: bool = True,
+                 strip_credit: bool = True) -> str:
+    """从章节 HTML 提取纯文本正文（换行分段），供 TXT/EPUB 渲染。
+
+    :param strip_credit: 是否删除章首录入组「转载信息」块（默认删除）
+    """
     soup = BeautifulSoup(html, "html.parser")
     content = next((soup.select_one(sel) for sel in _CONTENT_SELECTORS
                     if soup.select_one(sel)), None)
@@ -135,7 +228,9 @@ def extract_text(html: str, clean_ads: bool = True) -> str:
     lines: List[str] = []
     for child in content.children:
         if isinstance(child, Tag) and child.name in ("p", "div", "br"):
-            text = _WS_RE.sub(" ", child.get_text(" ", strip=True)).strip()
+            # 把段落内的 <br> 转成换行，便于逐行识别夹在中间的录入组声明；
+            # 之后再按单行压缩空白，正文段落的展示效果与原来一致。
+            text = _text_with_breaks(child)
             if text:
                 lines.append(text)
         elif isinstance(child, NavigableString):
@@ -144,5 +239,20 @@ def extract_text(html: str, clean_ads: bool = True) -> str:
                 lines.append(text)
     if not lines:
         # 兜底：直接取整块文本
-        return _WS_RE.sub(" ", content.get_text(" ", strip=True)).strip()
+        text = _WS_RE.sub(" ", content.get_text(" ", strip=True)).strip()
+        if strip_credit:
+            text = "\n".join(strip_credit_block(text.split("\n")))
+        return text
+
+    # 把所有段落打平成单行，做全局连续声明块检测后删除，再按段落合并。
+    # 站点的录入组声明既可能是独立 <p>（段落），也可能用 <br> 同段分隔，
+    # 打平后统一识别；每个原始段落最终仍以一个「空行分隔的块」呈现。
+    if strip_credit:
+        flat: List[str] = []
+        for block in lines:
+            for s in block.split("\n"):
+                s = _WS_RE.sub(" ", s).strip()
+                if s:
+                    flat.append(s)
+        lines = strip_credit_block(flat)
     return "\n\n".join(lines)

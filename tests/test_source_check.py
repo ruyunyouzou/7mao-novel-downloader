@@ -27,9 +27,16 @@ def _run_check(search_books, sources):
     got = {}
     w.finished.connect(lambda r: got.update(r))
 
+    class _FakeSession:
+        def close(self):
+            pass
+
     class _FakeSource:
         def __init__(self, catalog):
             self._catalog = catalog
+
+        def _session(self):
+            return _FakeSession()
 
         def fetch_catalog(self, book_id, session):
             return self._catalog
@@ -43,28 +50,31 @@ def _run_check(search_books, sources):
     return got, emits
 
 
-def test_all_three_sources_ok():
+def test_all_four_sources_ok():
     result, emits = _run_check(
         search_books=lambda kw: [{"id": "1"}],
         sources={"qimao": [{"id": "c1"}], "fanqie": [{"id": "c2"}],
-                 "wenku8": [{"id": "c3"}]},
+                 "wenku8": [{"id": "c3"}], "bilinovel": [{"id": "c4"}]},
     )
     assert result["search"] is True
     assert result["catalog"] is True
     assert result["fanqie"] is True
     assert result["wenku8"] is True
+    assert result["bili"] is True
     assert result["ok"] is True
-    assert "七猫 / 番茄 / 文库8 内核均正常" in result["message"]
+    assert "七猫 / 番茄 / 文库8 / 哔哩轻小说 内核均正常" in result["message"]
     assert any("文库8" in e for e in emits), "进度应提示正在检测文库8"
+    assert any("哔哩轻小说" in e for e in emits), "进度应提示正在检测哔哩轻小说"
 
 
 def test_wenku8_failure_reported():
     result, _ = _run_check(
         search_books=lambda kw: [{"id": "1"}],
         sources={"qimao": [{"id": "c1"}], "fanqie": [{"id": "c2"}],
-                 "wenku8": []},  # 文库8空目录 = 失败
+                 "wenku8": [], "bilinovel": [{"id": "c4"}]},  # 文库8空目录 = 失败
     )
     assert result["wenku8"] is False
+    assert result["bili"] is True
     assert result["ok"] is False
     assert "文库8" in result["message"]
     assert "登录态" in result["detail"] or "风控" in result["detail"]
@@ -85,6 +95,28 @@ def test_wenku8_exception_reported():
         w.run()
     assert got["wenku8"] is False
     assert "文库8" in got["message"]
+
+
+def test_bilinovel_failure_reported():
+    result, _ = _run_check(
+        search_books=lambda kw: [{"id": "1"}],
+        sources={"qimao": [{"id": "c1"}], "fanqie": [{"id": "c2"}],
+                 "wenku8": [{"id": "c3"}], "bilinovel": []},  # 哔哩空目录 = 失败
+    )
+    assert result["bili"] is False
+    assert result["ok"] is False
+    assert "哔哩轻小说" in result["message"]
+    assert "验证页" in result["detail"] or "风控" in result["detail"]
+
+
+def test_about_text_mentions_four_cores():
+    from gui.i18n import TRANSLATIONS, LANG_ZH, LANG_EN, LANG_RU
+    zh = TRANSLATIONS[LANG_ZH]["set.about_text"]
+    assert "四真实内核" in zh and "文库8" in zh and "哔哩轻小说" in zh
+    en = TRANSLATIONS[LANG_EN]["set.about_text"]
+    assert "Four real cores" in en and "Wenku8" in en and "Bilinovel" in en
+    ru = TRANSLATIONS[LANG_RU]["set.about_text"]
+    assert "Четыре настоящих ядра" in ru and "Bilinovel" in ru
 
 
 if __name__ == "__main__":

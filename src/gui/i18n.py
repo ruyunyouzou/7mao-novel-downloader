@@ -443,6 +443,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.default_dir": "七猫小说保存目录",
         "set.fanqie_dir": "番茄小说保存目录",
         "set.wenku8_dir": "文库8小说保存目录",
+        "set.bilinovel_dir": "哔哩轻小说保存目录",
         "set.wenku8_base": "文库8站点域名（站点曾迁移，可固定 www.wenku8.net 或点右侧自动探测）",
         "set.wenku8_probe": "自动探测",
         "set.choose_dir": "选择目录…",
@@ -521,7 +522,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.protocol_hint": "检测下载依赖的搜索与目录接口是否仍可用，判断上游协议是否已变更。",
         "set.about_text": (
             "GUI-novel下载器 {version}\n"
-            "七猫 + 番茄 双真实内核｜基于 shing-yu/7mao-novel-downloader（AGPL-3.0）\n"
+            "七猫 + 番茄 + 文库8 + 哔哩轻小说 四真实内核｜基于 shing-yu/7mao-novel-downloader（AGPL-3.0）\n"
             "功能：深浅主题 / 插件机制 / 书架 / 阅读器 / 任务队列 / 历史记录 / 备份恢复 / 更新日志 / 微信读书"
         ),
         # 状态 / 通用
@@ -1413,6 +1414,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.default_dir": "Qimao save folder",
         "set.fanqie_dir": "Fanqie save folder",
         "set.wenku8_dir": "Wenku8 save folder",
+        "set.bilinovel_dir": "Bilinovel save folder",
         "set.wenku8_base": "Wenku8 site domain (site migrated; pin www.wenku8.net or auto-detect on the right)",
         "set.wenku8_probe": "Auto-detect",
         "set.choose_dir": "Choose folder...",
@@ -1491,7 +1493,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.protocol_hint": "Test whether the search and catalog APIs are still reachable, to detect upstream protocol changes.",
         "set.about_text": (
             "GUI-novel Downloader {version}\n"
-            "Dual real cores: Qimao + Fanqie | Based on shing-yu/7mao-novel-downloader (AGPL-3.0)\n"
+            "Four real cores: Qimao + Fanqie + Wenku8 + Bilinovel | Based on shing-yu/7mao-novel-downloader (AGPL-3.0)\n"
             "Features: light/dark themes / plugins / bookshelf / reader / task queue / history / backup / changelog / WeRead"
         ),
         "status.ready": "Ready",
@@ -2378,6 +2380,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.default_dir": "Папка для книг Qimao",
         "set.fanqie_dir": "Папка для книг Fanqie",
         "set.wenku8_dir": "Папка для книг Wenku8",
+        "set.bilinovel_dir": "Папка для книг Bilinovel",
         "set.wenku8_base": "Домен сайта Wenku8 (сайт переехал; укажите www.wenku8.net или определите автоматически)",
         "set.wenku8_probe": "Определить",
         "set.choose_dir": "Выбрать папку…",
@@ -2456,7 +2459,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "set.protocol_hint": "Проверка доступности API поиска и каталога для обнаружения изменений протокола.",
         "set.about_text": (
             "GUI-novel Загрузчик {version}\n"
-            "Два настоящих ядра: Qimao + Fanqie | На базе shing-yu/7mao-novel-downloader (AGPL-3.0)\n"
+            "Четыре настоящих ядра: Qimao + Fanqie + Wenku8 + Bilinovel | На базе shing-yu/7mao-novel-downloader (AGPL-3.0)\n"
             "Возможности: светлая/тёмная темы / плагины / книжная полка / ридер / очередь / история / резерв / журнал обновлений / WeRead"
         ),
         "status.ready": "Готово",

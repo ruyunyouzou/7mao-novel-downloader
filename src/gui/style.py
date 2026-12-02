@@ -486,9 +486,13 @@ QPushButton#queueSpeedup {{
     padding: 2px 8px; min-height: 16px;
 }}
 QPushButton#queueSpeedup:hover {{ background: rgba(179,157,219,.22); }}
-QPushButton#queueSpeedup:checked, QPushButton#queueSpeedup[active="true"] {{
+QPushButton#queueSpeedup[active="safe"] {{
     background: rgba(102,187,106,.20); border-color: #66bb6a;
     color: #81c784; font-weight: 600;
+}}
+QPushButton#queueSpeedup[active="rage"] {{
+    background: rgba(255,112,67,.24); border-color: #ff7043;
+    color: #ff8a65; font-weight: 700;
 }}
 QPushButton#queueSpeedup:disabled {{
     background: transparent; border-color: #555; color: #777;
@@ -628,9 +632,13 @@ QPushButton#queueSpeedup {{
     color: #7E6AA6; font-size: 10.5px; padding: 2px 8px; min-height: 16px;
 }}
 QPushButton#queueSpeedup:hover {{ background: #e9dff8; }}
-QPushButton#queueSpeedup:checked, QPushButton#queueSpeedup[active="true"] {{
+QPushButton#queueSpeedup[active="safe"] {{
     background: #e8f5e9; border-color: #81c784;
     color: #2e7d32; font-weight: 600;
+}}
+QPushButton#queueSpeedup[active="rage"] {{
+    background: #ffe0d6; border-color: #ff7043;
+    color: #d84315; font-weight: 700;
 }}
 QPushButton#queueSpeedup:disabled {{
     background: transparent; border-color: #ddd; color: #aaa;

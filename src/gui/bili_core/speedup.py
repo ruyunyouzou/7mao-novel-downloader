@@ -4,11 +4,12 @@
 设计约束
 --------
 - 单任务一个控制器实例，可在 GUI 主线程与下载线程之间安全共享；
-- 默认关闭：限流器 gap 保持内核原值 4.0s，行为与未加本功能完全一致；
+- 三态：off（原速 4.0s）/ safe（提速，下限 1.5s）/ rage（狂暴，下限 0.2s）；
+- 默认 off：限流器 gap 保持内核原值 4.0s，行为与未加本功能完全一致；
 - 下载前开启：下载线程内做一次**小批量**本机容忍度探测，按结果决定 gap，
-  下限 1.5s（保守档，约 2.7 倍），探测失败一律回退 4.0s；
-- 下载中开启：**不再探测**，直接套用安全值 1.5s，下一章立即生效；
-- 一旦命中 429：立刻回退 4.0s 并全局冷却，保证最终下载成功；
+  safe 下限 1.5s（约 2.7 倍）、rage 下限 0.2s（响应主导），探测失败一律回退 4.0s；
+- 下载中开启：**不再探测**，safe 直接套 1.5s、rage 直接套 0.2s，下一章立即生效；
+- 一旦命中 429：立刻回退 4.0s 并全局冷却，保证最终下载成功（狂暴模式同样适用）；
 - 本模块不发起任何请求，探测函数由下载线程注入，不碰 GUI。
 """
 from __future__ import annotations
@@ -19,10 +20,28 @@ from typing import Callable, List, Optional
 
 #: 内核现行间隔：15 次/分钟 = 4.0 秒/次（关闭提速时保持此值）
 DEFAULT_GAP = 4.0
-#: 保守档下限：探测到安全才允许降到 1.5 秒/次
+#: 提速档下限：探测到安全才允许降到 1.5 秒/次
 SAFE_GAP = 1.5
+#: 狂暴档下限：实测「并发4 + gap 0.5s」零 429（单请求网络约 0.6s，
+#: 实际约 3.6 次/秒）；0.25s 及以下会因并发突发触发风控，故 0.5s 是安全最快值
+RAGE_GAP = 0.5
 #: 命中 429 后的冷却秒数
 COOLDOWN_SECONDS = 15.0
+
+# 三态模式（存 task["speedup"] 的值）
+MODE_OFF = "off"
+MODE_SAFE = "safe"
+MODE_RAGE = "rage"
+_MODES = (MODE_OFF, MODE_SAFE, MODE_RAGE)
+
+#: 各档探测梯度（由宽到严）与每档请求数。
+#: 注意探测函数用单线程串行请求，所以梯度值比真实并发下载的下限更激进；
+#: 真实下载的并发4会放大突发，因此 RAGE_GAP=0.5 才是并发场景的安全下限。
+PROBE_GAPS = {
+    MODE_SAFE: (2.0, 1.5),
+    MODE_RAGE: (1.0, 0.6, 0.5),
+}
+PROBE_PER_GAP = 2
 
 
 class BiliSpeedController:
@@ -33,39 +52,90 @@ class BiliSpeedController:
     因此下载中切换无需重启任务、不打断当前进度。
     """
 
+    #: 连续成功多少次后尝试渐进恢复提速（撞 429 回退后）
+    RECOVER_AFTER = 25
+
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._enabled = False
+        self._mode = MODE_OFF
         self._gap = DEFAULT_GAP
         self._limiter = None
         self._cooldown_until = 0.0
         self._probed = False
+        self._success_streak = 0     # 连续成功计数（撞 429 清零）
+        self._penalty = 0           # 429 惩罚次数：抬高恢复地板，避免反复撞同一过激值
 
     # ------------------------------------------------------------- GUI 侧
 
-    def set_enabled(self, enabled: bool, *, immediate: bool = False) -> None:
-        """开启/关闭提速。
+    @staticmethod
+    def normalize_mode(value) -> str:
+        """把存储值归一到三态（兼容旧版布尔值：True→safe、False→off）。"""
+        if isinstance(value, bool):
+            return MODE_SAFE if value else MODE_OFF
+        text = str(value or "").strip().lower()
+        return text if text in _MODES else MODE_OFF
+
+    @staticmethod
+    def next_mode(value) -> str:
+        """按钮三态循环：off → safe → rage → off。"""
+        cur = BiliSpeedController.normalize_mode(value)
+        return _MODES[(_MODES.index(cur) + 1) % len(_MODES)]
+
+    def set_enabled(self, enabled: bool, *, immediate: bool = False,
+                    mode: Optional[str] = None) -> None:
+        """开启/关闭提速（保留旧接口；新代码请用 set_mode）。
 
         :param enabled: 是否开启
-        :param immediate: True 表示「下载中开启」——不再探测，直接套安全值
+        :param immediate: True 表示「下载中开启」——不再探测，直接套该档下限
+        :param mode: 指定档位；None 时按 enabled 取 safe
         """
+        target = self.normalize_mode(mode) if mode is not None else (
+            MODE_SAFE if enabled else MODE_OFF)
+        self.set_mode(target, immediate=immediate)
+
+    def set_mode(self, mode: str, *, immediate: bool = False) -> None:
+        """切换三态之一。
+
+        :param mode: off / safe / rage
+        :param immediate: True 表示「下载中切换」——不再探测，直接套该档下限
+        """
+        mode = self.normalize_mode(mode)
         with self._lock:
-            self._enabled = bool(enabled)
-            if self._enabled:
-                self._gap = SAFE_GAP if immediate else DEFAULT_GAP
+            changed = mode != self._mode
+            self._mode = mode
+            if changed:
+                # 切换档位：清零连续成功与惩罚，从该档重新起步
+                self._success_streak = 0
+                self._penalty = 0
+            if mode == MODE_OFF:
+                self._gap = DEFAULT_GAP
+            elif immediate:
+                self._gap = RAGE_GAP if mode == MODE_RAGE else SAFE_GAP
             else:
+                # 下载前：先保持原速，真正下载时由 probe_and_enable 探测决定
                 self._gap = DEFAULT_GAP
             self._apply_gap_locked()
 
     @property
-    def enabled(self) -> bool:
+    def mode(self) -> str:
         with self._lock:
-            return self._enabled
+            return self._mode
+
+    @property
+    def enabled(self) -> bool:
+        """是否处于任一提速档（供旧代码/插件判断用）。"""
+        with self._lock:
+            return self._mode != MODE_OFF
 
     @property
     def gap(self) -> float:
         with self._lock:
             return self._gap
+
+    def probe_gaps(self) -> tuple:
+        """当前档位的探测梯度（关/未识别时用空元组，不探测）。"""
+        with self._lock:
+            return PROBE_GAPS.get(self._mode, ())
 
     # ---------------------------------------------------------- 下载线程侧
 
@@ -80,6 +150,8 @@ class BiliSpeedController:
             if fresh_run:
                 # 每次真正开始下载（含失败重试）都允许重新探测一次
                 self._probed = False
+                self._success_streak = 0
+                self._penalty = 0
             self._apply_gap_locked()
 
     def probe_and_enable(self, probe_fn: Callable[[], Optional[float]]) -> float:
@@ -89,9 +161,10 @@ class BiliSpeedController:
         回退到 4.0s，绝不因探测异常中断下载。
         """
         with self._lock:
-            if not self._enabled or self._probed:
+            if self._mode == MODE_OFF or self._probed:
                 return self._gap
             self._probed = True
+            floor = RAGE_GAP if self._mode == MODE_RAGE else SAFE_GAP
         try:
             result = probe_fn()
         except Exception:  # noqa: BLE001 - 探测失败必须回退而不是阻断下载
@@ -99,7 +172,7 @@ class BiliSpeedController:
         gap = DEFAULT_GAP
         if result is not None:
             try:
-                gap = max(SAFE_GAP, min(DEFAULT_GAP, float(result)))
+                gap = max(floor, min(DEFAULT_GAP, float(result)))
             except (TypeError, ValueError):
                 gap = DEFAULT_GAP
         with self._lock:
@@ -112,7 +185,33 @@ class BiliSpeedController:
         with self._lock:
             self._gap = DEFAULT_GAP
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
+            self._success_streak = 0
+            self._penalty += 1
             self._apply_gap_locked()
+
+    def note_success(self) -> None:
+        """一次请求成功：连续成功后小步渐进恢复（撞 429 后的自适应回升）。
+
+        每次 429 会把恢复地板抬高一级（惩罚），避免反复试探同一过激速度；
+        恢复永远只降到不低于该档地板，绝不回到触发 429 的值。
+        """
+        with self._lock:
+            if self._mode == MODE_OFF:
+                return
+            if time.monotonic() < self._cooldown_until:
+                return
+            self._success_streak += 1
+            if self._success_streak < self.RECOVER_AFTER:
+                return
+            self._success_streak = 0
+            floor = RAGE_GAP if self._mode == MODE_RAGE else SAFE_GAP
+            # 惩罚地板：撞 1 次→至少 1.0s，撞 2 次→至少 1.5s，逐级抬高
+            penalty_floor = min(DEFAULT_GAP, floor * (self._penalty + 1))
+            effective_floor = max(floor, penalty_floor)
+            if self._gap > effective_floor:
+                # 小步降档（乘 0.7），但不越过惩罚地板
+                self._gap = max(effective_floor, self._gap * 0.7)
+                self._apply_gap_locked()
 
     def wait_cooldown(self) -> None:
         """下载链路每次重试前调用：若处于 429 冷却期则等待剩余时间。"""

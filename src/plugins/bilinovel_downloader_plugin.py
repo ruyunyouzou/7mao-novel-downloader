@@ -44,16 +44,21 @@ class BiliNovelDownloader(DownloaderBase):
             from gui.bili_core import speedup as S
             source.attach_speedup(ctrl, fresh_run=True)
             if getattr(ctrl, "enabled", False):
-                # 只下载少量章节时，探测开销大于收益：直接套安全档，
+                mode = getattr(ctrl, "mode", S.MODE_SAFE)
+                # 只下载少量章节时，探测开销大于收益：直接套该档下限，
                 # 429 回退兜底照常生效，避免小任务反而变慢。
                 start = int(kwargs.get("start_chapter") or 0)
                 end = int(kwargs.get("end_chapter") or 0)
                 count = (end - start + 1) if (start and end and end >= start) else end
                 if 0 < count < 10:
-                    ctrl.probe_and_enable(lambda: S.SAFE_GAP)
+                    floor = S.RAGE_GAP if mode == S.MODE_RAGE else S.SAFE_GAP
+                    ctrl.probe_and_enable(lambda: floor)
                 else:
+                    gaps = ctrl.probe_gaps() or S.PROBE_GAPS[S.MODE_SAFE]
                     ctrl.probe_and_enable(
-                        lambda: S.probe_bili_tolerance(source, session, book_id))
+                        lambda: S.probe_bili_tolerance(
+                            source, session, book_id, gaps=gaps,
+                            per_gap=S.PROBE_PER_GAP))
         except Exception:  # noqa: BLE001 - 提速是增强项，失败必须回退原速
             pass
 

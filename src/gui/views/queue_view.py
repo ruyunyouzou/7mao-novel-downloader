@@ -84,6 +84,13 @@ _STATUS_STYLE = {
 #: 只有哔哩轻小说任务卡片显示「提速」开关；其余书源不出现该按钮
 _BILI_SOURCES = frozenset(("bilinovel", "bili", "linovelib", "哔哩轻小说"))
 
+#: 哔哩提速三态显示：模式值 → (按钮文案, 视觉标记)
+_SPEEDUP_STATES = {
+    "off": ("提速", "false"),
+    "safe": ("提速中", "safe"),
+    "rage": ("狂暴", "rage"),
+}
+
 
 def _chapter_text(message: str) -> str:
     """从下载消息里摘出章节进度，摘不到则显示简短消息。"""
@@ -255,8 +262,8 @@ class GlowProgressBar(QWidget):
 class TaskCard(_CardBase):
     """B2 任务卡片。封面位不用国徽，其余每项信息前带一个国徽。"""
 
-    #: (task_id, enabled) —— 仅哔哩任务发出的提速开关信号
-    speedup_toggled = Signal(str, bool)
+    #: (task_id, mode) —— 仅哔哩任务发出的提速三态信号（off/safe/rage）
+    speedup_toggled = Signal(str, str)
 
     CARD_OBJECT = "queueTaskCard"
     COVER_OBJECT = "queueCover"
@@ -306,7 +313,6 @@ class TaskCard(_CardBase):
         # 哔哩专用：下载提速开关。默认隐藏，只有哔哩任务在 update_data 里显示。
         self.speed_btn = QPushButton()
         self.speed_btn.setObjectName("queueSpeedup")
-        self.speed_btn.setCheckable(True)
         self.speed_btn.setCursor(Qt.PointingHandCursor)
         self.speed_btn.setVisible(False)
         self.speed_btn.clicked.connect(self._on_speed_clicked)
@@ -441,9 +447,12 @@ class TaskCard(_CardBase):
             p["bar"].setFlowing(status == "downloading" and self._vol_expanded)
         self.vol_summary.setText(f"分卷进度 · {done}/{n} 卷完成")
 
-    def _on_speed_clicked(self, checked: bool) -> None:
-        """提速开关点击：只转发给队列视图，不在这里碰任何下载逻辑。"""
-        self.speedup_toggled.emit(self.item_id, bool(checked))
+    def _on_speed_clicked(self, checked: bool = False) -> None:
+        """提速按钮点击：三态循环 off→safe→rage→off，只发信号不碰下载逻辑。"""
+        from ..bili_core.speedup import BiliSpeedController
+        cur = getattr(self, "_speed_mode", "off")
+        nxt = BiliSpeedController.next_mode(cur)
+        self.speedup_toggled.emit(self.item_id, nxt)
 
     def update_data(self, task: Dict[str, Any], selected: bool = False) -> None:
         self.item_id = task.get("id", "")
@@ -535,23 +544,29 @@ class TaskCard(_CardBase):
         else:
             self.vol_area.setVisible(False)
 
-        # 哔哩专用提速开关：仅哔哩书源显示；终态任务禁用。
+        # 哔哩专用提速三态：仅哔哩书源显示；终态任务禁用。
+        # off→提速 / safe→提速中 / rage→狂暴，循环中每次点击推进一档。
         # 高频进度刷新中用签名缓存避免重复 repolish（纯展示，零功能影响）。
         is_bili = str(book.get("source", "") or "").lower() in _BILI_SOURCES
-        on = bool(task.get("speedup", False))
+        from ..bili_core.speedup import BiliSpeedController
+        speed_mode = BiliSpeedController.normalize_mode(task.get("speedup", "off"))
+        self._speed_mode = speed_mode
+        label, mark = _SPEEDUP_STATES.get(speed_mode, _SPEEDUP_STATES["off"])
         terminal = status in ("done", "failed", "cancelled", "interrupted")
-        speed_sig = (is_bili, on, terminal)
+        speed_sig = (is_bili, speed_mode, terminal)
         if getattr(self, "_speed_sig", None) != speed_sig:
             self._speed_sig = speed_sig
             self.speed_btn.setVisible(is_bili)
             self.speed_btn.setEnabled(not terminal)
-            with QSignalBlocker(self.speed_btn):
-                self.speed_btn.setChecked(on)
-            self.speed_btn.setText("提速中" if on else "提速")
-            self.speed_btn.setProperty("active", "true" if on else "false")
+            self.speed_btn.setText(label)
+            self.speed_btn.setProperty("active", mark)
             _repolish(self.speed_btn)
-            self.speed_btn.setToolTip(
-                "开启后下载提速；下载中点击立即生效" if is_bili else "")
+            tips = {
+                "off": "点击开启提速（下一档：提速中）",
+                "safe": "提速中·约2.7倍；点击切狂暴档（最快）",
+                "rage": "狂暴·最快；点击关闭回到原速；撞429自动回退",
+            }
+            self.speed_btn.setToolTip(tips.get(speed_mode, "") if is_bili else "")
 
         self.set_selected(selected)
 
@@ -924,26 +939,30 @@ class QueueView(QWidget):
         if ctrl is None:
             from ..bili_core.speedup import BiliSpeedController
             ctrl = BiliSpeedController()
-            ctrl.set_enabled(bool(task.get("speedup", False)))
+            ctrl.set_mode(BiliSpeedController.normalize_mode(task.get("speedup", "off")))
             self._speed_controllers[task_id] = ctrl
         return ctrl
 
-    def _on_speedup_toggled(self, task_id: str, enabled: bool) -> None:
-        """任务卡片「提速」开关：仅哔哩生效；下载中点开立即改变下一章间隔。"""
+    def _on_speedup_toggled(self, task_id: str, mode) -> None:
+        """任务卡片提速三态：仅哔哩生效；下载中切换立即改变下一章间隔。
+
+        mode 接受三态字符串；旧版布尔值兼容（True→safe / False→off）。
+        """
         task = self.store.queue_find(task_id) or {}
         if not self._is_bili_task(task):
             return
         if task.get("status") in ("done", "failed", "cancelled", "interrupted"):
             return
-        enabled = bool(enabled)
+        from ..bili_core.speedup import BiliSpeedController
+        mode = BiliSpeedController.normalize_mode(mode)
         # save=False：开关是会话内偏好，不写盘、不干扰高频进度落盘
-        self.store.queue_update(task_id, {"speedup": enabled}, save=False)
+        self.store.queue_update(task_id, {"speedup": mode}, save=False)
         ctrl = self._controller_for(task_id, task)
         runner = self._runners.get(task_id)
         running = runner is not None and not runner.isFinished()
-        # 下载中开启：不再探测，直接套安全值 1.5s，下一章 wait() 立即生效；
-        # 下载中关闭：立刻回退 4.0s，行为与原版一致。
-        ctrl.set_enabled(enabled, immediate=(running and enabled))
+        # 下载中切换：不再探测，直接套该档下限，下一章 wait() 立即生效；
+        # 下载前切换：保持原速，真正下载时按档位探测决定。
+        ctrl.set_mode(mode, immediate=running)
         self.refresh()
 
     def _start_task(self, task: Dict[str, Any]) -> None:

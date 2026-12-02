@@ -341,14 +341,15 @@ class DownloadWorker(QThread):
 class ProtocolCheckWorker(QThread):
     """下载内核协议健康自检（后台执行，避免阻塞界面）。
 
-    依次验证三路内核真正依赖的接口：
+    依次验证四路内核真正依赖的接口：
       1) 七猫搜索  qimao_core.search_books
       2) 七猫目录  qimao_core.get_catalog（顺带验证签名/请求头链路）
       3) 番茄目录  FanqieBookSource.fetch_catalog
       4) 文库8目录 Wenku8BookSource.fetch_catalog（带登录 Cookie）
+      5) 哔哩目录  BiliBookSource.fetch_catalog（独立会话，只读目录）
 
     progress = Signal(str)              每一步的状态文字
-    finished = Signal(dict)             最终结果 {ok, search, catalog, fanqie, wenku8, detail, message}
+    finished = Signal(dict)             最终结果 {ok, search, catalog, fanqie, wenku8, bili, detail, message}
     """
     progress = Signal(str)
     finished = Signal(dict)
@@ -357,12 +358,14 @@ class ProtocolCheckWorker(QThread):
     PROBE_KEYWORD = "斗破苍穹"
     PROBE_FANQIE_ID = "7546406625741917209"  # 公开可访问的番茄书，只取目录不写盘
     PROBE_WENKU8_ID = "2580"  # 文库8《关于邻家的天使大人…》，公开可访问，只取目录不写盘
+    PROBE_BILI_ID = "1"  # 哔哩公开可访问的书籍，只取目录不写盘
 
     def run(self) -> None:
         from .qimao_core import search_books, book_source_for
 
         result = {"ok": False, "search": False, "catalog": False,
-                  "fanqie": False, "wenku8": False, "detail": "", "message": ""}
+                  "fanqie": False, "wenku8": False, "bili": False,
+                  "detail": "", "message": ""}
 
         # 1) 搜索接口（结果复用给目录测试）
         self.progress.emit("正在检测搜索接口…")
@@ -417,10 +420,32 @@ class ProtocolCheckWorker(QThread):
         except Exception as exc:  # noqa: BLE001
             result["detail"] += f"；文库8目录失败：{exc}"
 
+        # 5) 哔哩轻小说目录接口（独立会话，只读目录不下载正文）
+        self.progress.emit("正在检测哔哩轻小说目录接口…")
+        sess = None
+        try:
+            bili = book_source_for("bilinovel")
+            sess = bili._session()
+            bc = bili.fetch_catalog(self.PROBE_BILI_ID, sess)
+            if bc:
+                result["bili"] = True
+                result["detail"] += f"；哔哩轻小说目录正常（{len(bc)} 章）"
+            else:
+                result["detail"] += "；哔哩轻小说目录返回空章节（可能被验证页拦截或站点风控）"
+        except Exception as exc:  # noqa: BLE001
+            result["detail"] += f"；哔哩轻小说目录失败：{exc}"
+        finally:
+            if sess is not None:
+                try:
+                    sess.close()
+                except Exception:  # noqa: BLE001 - 收尾不应影响自检结论
+                    pass
+
         result["ok"] = (result["search"] and result["catalog"]
-                        and result["fanqie"] and result["wenku8"])
+                        and result["fanqie"] and result["wenku8"]
+                        and result["bili"])
         if result["ok"]:
-            result["message"] = "七猫 / 番茄 / 文库8 内核均正常"
+            result["message"] = "七猫 / 番茄 / 文库8 / 哔哩轻小说 内核均正常"
         else:
             bad = []
             if not (result["search"] and result["catalog"]):
@@ -429,6 +454,8 @@ class ProtocolCheckWorker(QThread):
                 bad.append("番茄")
             if not result["wenku8"]:
                 bad.append("文库8")
+            if not result["bili"]:
+                bad.append("哔哩轻小说")
             result["message"] = "、".join(bad) + "内核异常 · 详情见提示"
         self.finished.emit(result)
 

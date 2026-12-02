@@ -288,7 +288,7 @@ def test_card_button_only_for_bili_and_terminal_disabled(qapp):
     card = TaskCard(FakeView())
     card.update_data(_task())
     assert _visible(card.speed_btn), "哔哩任务应显示提速按钮"
-    assert not card.speed_btn.isChecked()
+    assert card.speed_btn.text() == "提速"
     assert card.speed_btn.isEnabled()
 
     card.update_data(_task(source="wenku8"))
@@ -298,15 +298,24 @@ def test_card_button_only_for_bili_and_terminal_disabled(qapp):
     assert not card.speed_btn.isEnabled(), "已完成任务应禁用按钮"
 
 
-def test_card_button_emits_toggle(qapp):
+def test_card_button_cycles_three_modes(qapp):
+    """三态循环：off→safe→rage→off，按钮文案随之变化。"""
     from gui.views.queue_view import TaskCard
     card = TaskCard(FakeView())
-    card.update_data(_task(speedup=True))
-    assert card.speed_btn.isChecked()
+    card.update_data(_task(speedup="off"))
     seen = []
-    card.speedup_toggled.connect(lambda tid, on: seen.append((tid, on)))
+    card.speedup_toggled.connect(lambda tid, mode: seen.append((tid, mode)))
+
     card.speed_btn.click()
-    assert seen == [("t1", False)]
+    assert seen[-1] == ("t1", "safe")
+    card.update_data(_task(speedup="safe"))
+    assert card.speed_btn.text() == "提速中"
+    card.speed_btn.click()
+    assert seen[-1] == ("t1", "rage")
+    card.update_data(_task(speedup="rage"))
+    assert card.speed_btn.text() == "狂暴"
+    card.speed_btn.click()
+    assert seen[-1] == ("t1", "off")
 
 
 # ------------------------------------------------------------ QueueView 接线
@@ -325,27 +334,30 @@ def test_queue_toggle_waiting_vs_running(qapp, tmp_path):
             "save_path": str(tmp_path), "format": "txt"})
         tid = task["id"]
 
-        # 等待中开启：保持原速，等真正下载时再探测
-        view._on_speedup_toggled(tid, True)
-        assert store.queue_find(tid).get("speedup") is True
+        # 等待中开启提速：保持原速，等真正下载时再探测
+        view._on_speedup_toggled(tid, "safe")
+        assert store.queue_find(tid).get("speedup") == "safe"
         ctrl = view._speed_controllers[tid]
         assert ctrl.enabled is True and ctrl.gap == 4.0
 
-        # 模拟正在下载：关闭→原速；再开启→立即 1.5s
+        # 模拟正在下载：safe→立即 1.5s；rage→立即 0.5s；关闭→原速
         class _Runner:
             def isFinished(self):
                 return False
         view._runners[tid] = _Runner()
-        view._on_speedup_toggled(tid, False)
-        assert ctrl.gap == 4.0
-        view._on_speedup_toggled(tid, True)
-        assert ctrl.gap == 1.5, "下载中开启必须立即生效（下一章即提速）"
+        view._on_speedup_toggled(tid, "safe")
+        assert ctrl.gap == 1.5, "下载中切提速档必须立即生效"
+        view._on_speedup_toggled(tid, "rage")
+        assert ctrl.gap == 0.5, "下载中切狂暴档必须立即生效（最快安全值）"
+        assert ctrl.mode == "rage"
+        view._on_speedup_toggled(tid, "off")
+        assert ctrl.gap == 4.0 and ctrl.enabled is False
 
         # 非哔哩任务：按钮信号即使误发也不得创建控制器
         t2 = store.queue_add({
             "book": {"id": "2", "title": "别的书", "source": "wenku8"},
             "save_path": str(tmp_path), "format": "txt"})
-        view._on_speedup_toggled(t2["id"], True)
+        view._on_speedup_toggled(t2["id"], "rage")
         assert t2["id"] not in view._speed_controllers
     finally:
         view._timer.stop()
@@ -418,3 +430,106 @@ def test_plugin_skips_probe_for_short_chapter_range(monkeypatch):
         _Src(), "1", _Session([]))
     assert calls == [], "3 章任务不应做站点探测"
     assert ctrl.gap == S.SAFE_GAP, "跳过探测时直接套安全档"
+
+
+# ------------------------------------------------------------------ 狂暴模式
+
+def test_rage_mode_gap_and_probe_gaps():
+    """狂暴档：下限 0.5s（实测并发安全）、探测梯度更激进、下载中立即套下限。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE)           # 下载前
+    assert c.mode == S.MODE_RAGE and c.gap == S.DEFAULT_GAP
+    assert c.probe_gaps() == (1.0, 0.6, 0.5)
+    c.set_mode(S.MODE_RAGE, immediate=True)  # 下载中
+    assert c.gap == S.RAGE_GAP == 0.5
+    assert c.enabled is True
+
+
+def test_rage_probe_uses_aggressive_gaps(monkeypatch):
+    """狂暴档探测返回值被夹在 [0.5, 4.0]，可到 0.5s。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE)
+    assert c.probe_and_enable(lambda: 0.2) == S.RAGE_GAP
+    assert c.gap == 0.5
+    # 越界（过小）同样夹到下限，不会更激进
+    c2 = S.BiliSpeedController()
+    c2.set_mode(S.MODE_RAGE)
+    assert c2.probe_and_enable(lambda: 0.01) == S.RAGE_GAP
+
+
+def test_rage_429_falls_back_safe():
+    """狂暴模式撞 429 同样立刻回退 4.0s，保证下载成功。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE, immediate=True)
+    assert c.gap == 0.5
+    c.on_429()
+    assert c.gap == S.DEFAULT_GAP == 4.0, "狂暴模式撞 429 也必须回退原速"
+
+
+def test_mode_normalize_and_cycle():
+    """三态归一（兼容旧布尔）与按钮循环。"""
+    from gui.bili_core.speedup import BiliSpeedController as C
+    assert C.normalize_mode(True) == "safe"
+    assert C.normalize_mode(False) == "off"
+    assert C.normalize_mode("rage") == "rage"
+    assert C.normalize_mode("bogus") == "off"
+    assert C.next_mode("off") == "safe"
+    assert C.next_mode("safe") == "rage"
+    assert C.next_mode("rage") == "off"
+
+
+def test_plugin_rage_short_range_uses_rage_floor(monkeypatch):
+    """狂暴档小范围下载跳过探测、直接套 0.5s，不回退到安全档下限。"""
+    from gui.bili_core import speedup as S
+    from plugins.bilinovel_downloader_plugin import BiliNovelDownloader
+
+    calls = []
+    monkeypatch.setattr(S, "probe_bili_tolerance",
+                        lambda *a, **k: (calls.append(1), 4.0)[1])
+
+    class _Src:
+        def attach_speedup(self, ctrl, fresh_run=False):
+            pass
+
+    ctrl = S.BiliSpeedController()
+    ctrl.set_mode(S.MODE_RAGE)
+    BiliNovelDownloader._apply_speedup(
+        {"speedup_controller": ctrl, "start_chapter": 1, "end_chapter": 3},
+        _Src(), "1", _Session([]))
+    assert calls == [], "3 章任务不应做站点探测"
+    assert ctrl.gap == S.RAGE_GAP, "狂暴档跳过探测时应直接套 0.5s"
+
+
+def test_429_progressive_recovery(monkeypatch):
+    """撞 429 回退后，连续成功会小步渐进恢复，但不越过惩罚地板。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE, immediate=True)
+    c.on_429()
+    assert c.gap == S.DEFAULT_GAP
+    c._cooldown_until = 0.0  # 模拟冷却已结束
+    N = S.BiliSpeedController.RECOVER_AFTER
+    prev = c.gap
+    for _ in range(6):
+        for _ in range(N):
+            c.note_success()
+        assert c.gap <= prev, "渐进恢复只能降档，不得反而变慢"
+        prev = c.gap
+    # 惩罚地板：rage 下限 0.5 × (penalty+1=2) = 1.0，不会回到触发 429 的过激值
+    assert c.gap >= S.RAGE_GAP * (c._penalty + 1) - 1e-6
+    assert c.gap >= S.RAGE_GAP
+
+
+def test_note_success_during_cooldown_noop():
+    """冷却期内的成功不推进恢复计数。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_SAFE, immediate=True)
+    c.on_429()
+    # 冷却期未结束，note_success 应无效
+    for _ in range(S.BiliSpeedController.RECOVER_AFTER * 2):
+        c.note_success()
+    assert c.gap == S.DEFAULT_GAP

@@ -881,6 +881,18 @@ class MainWindow(QMainWindow):
             lambda: self._choose_save_dir("wenku8"))
         row_wenku8.addWidget(self.settings_wenku8_choose_btn)
         l1.addLayout(row_wenku8)
+        # 哔哩轻小说目录独立配置：哔哩书籍下载到此目录
+        self.set_bilinovel_dir_label = hint_label(tr("set.bilinovel_dir"))
+        l1.addWidget(self.set_bilinovel_dir_label)
+        row_bilinovel = QHBoxLayout()
+        self.settings_bilinovel_path = QLabel(self.bilinovel_save_dir)
+        self.settings_bilinovel_path.setStyleSheet(f"color: {TEXT_DIM};")
+        row_bilinovel.addWidget(self.settings_bilinovel_path, 1)
+        self.settings_bilinovel_choose_btn = QPushButton(tr("set.choose_dir"))
+        self.settings_bilinovel_choose_btn.clicked.connect(
+            lambda: self._choose_save_dir("bilinovel"))
+        row_bilinovel.addWidget(self.settings_bilinovel_choose_btn)
+        l1.addLayout(row_bilinovel)
         # 文库8 站点域名：站点曾迁移 .cc → .net，允许固定或自动探测
         self.set_wenku8_base_label = hint_label(tr("set.wenku8_base"))
         l1.addWidget(self.set_wenku8_base_label)
@@ -3422,7 +3434,7 @@ class MainWindow(QMainWindow):
             return self.fanqie_save_dir
         if key == "wenku8":
             return self.wenku8_save_dir
-        if key in ("bilinovel", "bili", "linovelib"):
+        if key in ("bilinovel", "bili", "linovelib", "哔哩轻小说"):
             return self.bilinovel_save_dir
         return self.default_save_dir
 

@@ -168,6 +168,12 @@ class BiliBookSource(BookSource):
                         self._speedup.on_429()
                     raise BiliError("HTTP 429 Too Many Requests")
                 resp.raise_for_status()
+                # 提速期间：一次成功请求，供控制器统计并渐进恢复（撞 429 回退后的回升）
+                if self._speedup is not None:
+                    try:
+                        self._speedup.note_success()
+                    except Exception:  # noqa: BLE001 - 控制器异常绝不影响下载
+                        pass
                 return resp
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
