@@ -2474,7 +2474,7 @@ class MainWindow(QMainWindow):
             self._update_pager_ui(False)
             self.search_btn.setEnabled(False)
             self.refresh_btn.setEnabled(False)
-            self._start_bili_web_search(keyword, gen)
+            self._start_bili_web_search(keyword, gen, tab=tab)
             return
 
         self._update_pager_ui(False)
@@ -2522,7 +2522,7 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001 - 清理失败不应阻断搜索本身
             pass
 
-    def _start_bili_web_search(self, keyword: str, gen: int) -> None:
+    def _start_bili_web_search(self, keyword: str, gen: int, tab: str = "0") -> None:
         """用后台隐藏浏览器搜索哔哩：复用顶部验证态，结果自动回填，全程不弹窗。
 
         用户明确要求（对齐文库8登录模式）：
@@ -2544,7 +2544,8 @@ class MainWindow(QMainWindow):
 
         try:
             from .bili_web_search import BiliWebSearch
-            worker = BiliWebSearch(keyword, page=getattr(self, "_search_page", 1), parent=self)
+            worker = BiliWebSearch(keyword, page=getattr(self, "_search_page", 1),
+                                   search_type=tab, parent=self)
         except Exception as exc:  # noqa: BLE001
             self.log(f"哔哩浏览器搜索不可用：{exc}")
             self.search_btn.setEnabled(True)
@@ -2600,11 +2601,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, tr("common.tip"), tr("search.need_keyword"))
             return
         # 搜书 tab=0，搜作者 tab=1（番茄/文库8 不支持独立按作者，统一按搜书处理）
+        # 哔哩：site 实测支持 searchtype=author/book，故跟随用户所选模式。
         combo = getattr(self, "source_combo", None)
         cur_key = (_source_key_from_index(combo.currentIndex())
                    if combo is not None else "qimao")
         multi_source = cur_key in ("fanqie", "wenku8", "bilinovel")
-        tab = "0" if multi_source else ("1" if self.tab_combo.currentIndex() == 1 else "0")
+        if cur_key == "bilinovel":
+            tab = "1" if self.tab_combo.currentIndex() == 1 else "0"
+        else:
+            tab = "0" if multi_source else ("1" if self.tab_combo.currentIndex() == 1 else "0")
         # 记录搜索历史（仅七猫搜书模式；番茄/文库8 关键词各自走独立接口）
         if tab == "0" and not multi_source:
             self.store.search_history_add(keyword)

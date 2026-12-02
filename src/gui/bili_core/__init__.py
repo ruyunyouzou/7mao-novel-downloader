@@ -24,6 +24,7 @@ from .search import (
 from .web_search import (
     build_search_url, is_result_page, is_search_page, extract_results,
     next_page_url, page_number_from_url, is_verification_fresh,
+    is_detail_page_url, extract_detail_result,
 )
 
 __all__ = [
@@ -36,4 +37,5 @@ __all__ = [
     "parse_search_html", "search_bilinovel", "clean_cjk_spacing",
     "build_search_url", "is_result_page", "is_search_page", "extract_results",
     "next_page_url", "page_number_from_url", "is_verification_fresh",
+    "is_detail_page_url", "extract_detail_result",
 ]

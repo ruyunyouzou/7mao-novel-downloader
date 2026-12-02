@@ -124,7 +124,13 @@ def parse_search_html(html: str, base_url: str = _SEARCH_URL) -> Tuple[List[Dict
         book_id = match.group(1)
 
         title_node = a.select_one("div.book-cell > div.book-title-x > h4")
-        author_node = a.select_one("div.book-cell > div.book-meta > div.book-meta-l > span")
+        # 作者节点：站点在 .book-author 里放了 <svg><title>作者</title></svg>，
+        # 直接 get_text 会得到「作者 晓佳奈」。优先取内层 span.hot / span.authorname，
+        # 拿干净的作者名；老模板没有内层 span 时再退回外层 span。
+        author_node = (a.select_one("span.book-author span.hot")
+                       or a.select_one("span.book-author span.authorname")
+                       or a.select_one("div.book-meta-l span.hot")
+                       or a.select_one("div.book-cell > div.book-meta > div.book-meta-l > span"))
         desc_node = a.select_one("div.book-cell > p")
         tag_nodes = a.select("div.book-cell > div.book-meta > div.book-meta-r > span > *")
         cover_node = a.select_one("div.book-cover > img")
@@ -194,9 +200,10 @@ def _detail_to_result(url: str, session: requests.Session) -> Dict[str, Any]:
 
 
 def _try_domains(keyword: str, timeout: int,
-                 session: Optional[requests.Session]) -> Tuple[Optional[requests.Session],
-                                                                Optional[requests.Response], str,
-                                                                List[str], Optional[Exception]]:
+                 session: Optional[requests.Session],
+                 search_type: str = "") -> Tuple[Optional[requests.Session],
+                                                 Optional[requests.Response], str,
+                                                 List[str], Optional[Exception]]:
     """依次尝试候选域名，返回首个可用响应。
 
     返回 ``(session, response, 首页 URL, 已尝试域名, 最后一次异常)``。
@@ -216,6 +223,9 @@ def _try_domains(keyword: str, timeout: int,
             # 外部传入的 session：Referer 跟随当前域名，避免跨站校验失败
             sess.headers.update({"Referer": f"https://{host}/"})
         url = f"{search_url}?searchkey={kw}"
+        mode = str(search_type or "").strip().lower()
+        if mode in ("author", "book", "all"):
+            url += f"&searchtype={mode}"
         try:
             resp = sess.get(url, timeout=timeout, allow_redirects=True)
             resp.raise_for_status()
@@ -230,16 +240,19 @@ def _try_domains(keyword: str, timeout: int,
 
 
 def search_bilinovel(keyword: str, page: int = 1, timeout: int = 20,
-                     session: Optional[requests.Session] = None) -> List[Dict[str, Any]]:
+                     session: Optional[requests.Session] = None,
+                     search_type: str = "") -> List[Dict[str, Any]]:
     """按关键词搜索哔哩轻小说，``page`` 从 1 开始。
 
-    首页请求按候选域名逐个兜底；翻页链接由 ``parse_search_html`` 基于
-    命中的域名生成，因此后续页会自然沿用可用域名。全部域名失败时抛出
-    :class:`BiliSearchError`，文案包含已尝试的域名清单。
+    ``search_type`` 为站点表单的 ``searchtype``：``author`` 按作者、``book``
+    按书名、``all`` 混合（默认）。首页请求按候选域名逐个兜底；翻页链接由
+    ``parse_search_html`` 基于命中的域名生成。全部域名失败时抛出
+    :class:`BiliSearchError`。
     """
     own_session = session is None
     target = max(1, int(page or 1))
-    sess, resp, first_url, tried, last_error = _try_domains(keyword, timeout, session)
+    sess, resp, first_url, tried, last_error = _try_domains(
+        keyword, timeout, session, search_type=search_type)
 
     if resp is None:
         detail = f"（最后错误：{last_error}）" if last_error is not None else ""

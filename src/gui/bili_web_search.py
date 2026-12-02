@@ -59,12 +59,16 @@ class BiliWebSearch(QObject):
     need_captcha = Signal()     # 需要用户重新验证
     failed = Signal(str)
 
-    def __init__(self, keyword: str, page: int = 1, base: str = "", parent=None) -> None:
+    def __init__(self, keyword: str, page: int = 1, base: str = "",
+                 search_type: str = "", parent=None) -> None:
         from PySide6.QtWebEngineWidgets import QWebEngineView
         super().__init__(parent)
         self.keyword = str(keyword or "").strip()
         self.page_no = max(1, int(page or 1))
         self.base = str(base or _BASE).rstrip("/")
+        mode = str(search_type or "").strip()
+        # tab=1 → 搜作者；tab=0 → 搜书名（站点 book）。传给站点服务端过滤。
+        self.search_type = "author" if mode == "1" else "book"
         self._done = False
 
         # 隐藏浏览器：必须有 QWebEngineView 才能正常加载页面与脚本
@@ -83,7 +87,8 @@ class BiliWebSearch(QObject):
         self._timer.timeout.connect(lambda: self._fail("搜索超时"))
 
     def start(self) -> None:
-        url = bili_core.build_search_url(self.base, self.keyword, self.page_no)
+        url = bili_core.build_search_url(
+            self.base, self.keyword, self.page_no, search_type=self.search_type)
         self._timer.start(20000)
         self.webpage.setUrl(QUrl(url))
 

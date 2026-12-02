@@ -430,6 +430,22 @@ def test_web_build_search_url():
     assert "&page=3" in build_search_url("https://www.bilinovel.net", "x", 3)
 
 
+def test_web_build_search_url_search_type():
+    """站点表单实测支持 searchtype：author/book/all。"""
+    from gui.bili_core import build_search_url
+
+    base = "https://www.bilinovel.net"
+    assert "&searchtype=author" in build_search_url(base, "晓佳奈", 1, "author")
+    assert "&searchtype=book" in build_search_url(base, "紫罗兰", 1, "book")
+    assert "&searchtype=all" in build_search_url(base, "x", 1, "all")
+    # 非法/空值不加该参数（保持默认混合搜索）
+    assert "&searchtype=" not in build_search_url(base, "x", 1, "")
+    assert "&searchtype=" not in build_search_url(base, "x", 1, "bogus")
+    # 与分页共存
+    u = build_search_url(base, "晓佳奈", 2, "author")
+    assert "&searchtype=author" in u and "&page=2" in u
+
+
 def test_web_page_detection():
     from gui.bili_core import is_result_page, is_captcha_page
 
@@ -455,6 +471,101 @@ def test_web_extract_results():
     assert len(results) == 1
     assert results[0]["id"] == "2388"
     assert results[0]["title"] == "测试书"
+
+
+def test_web_detail_page_url_and_extract():
+    """唯一命中时跳详情页：识别 URL 并解析成单条书卡。"""
+    from gui.bili_core import extract_results, is_detail_page_url
+
+    detail_url = "https://www.bilinovel.net/novel/3177.html"
+    assert is_detail_page_url(detail_url) is True
+    assert is_detail_page_url("https://www.bilinovel.net/search.html?searchkey=x") is False
+
+    html = """
+    <div id="bookDetailWrapper"><div class="book-layout"><div class="book-cell">
+      <h1>春夏秋冬代行者</h1>
+      <div class="module-book-cover"><img data-src="/files/article/image/3/3177/3177s.jpg"></div>
+    </div></div></div>
+    <div class="book-rand-a"><span>晓佳奈</span></div>
+    <div id="bookSummary"><content>紫罗兰永恒花园作者的四季物语</content></div>
+    """
+    results = extract_results(html, detail_url)
+    assert len(results) == 1
+    assert results[0]["id"] == "3177"
+    assert results[0]["title"] == "春夏秋冬代行者"
+    assert results[0]["author"] == "晓佳奈"
+    assert results[0]["url"] == detail_url
+    assert results[0]["cover"].startswith("https://www.bilinovel.net/")
+
+
+def _detail_html(title: str, author: str, intro: str = "", cover: str = "") -> str:
+    """构造一份最小详情页 HTML，模拟站点唯一命中跳转后的页面。"""
+    cover_tag = (f'<div class="module-book-cover"><img data-src="{cover}"></div>'
+                 if cover else "")
+    return f"""
+    <div id="bookDetailWrapper"><div class="book-layout">
+      <div class="book-cell">
+        <h1 class="book-title">{title}</h1>
+        {cover_tag}
+      </div>
+    </div></div>
+    <div class="book-rand-a"><span class="authorname"><a>{author}</a></span></div>
+    <div id="bookSummary"><content>{intro}</content></div>
+    """
+
+
+@pytest.mark.parametrize("case", [
+    # (说明, id, 标题, 作者, 简介, 封面)
+    ("真实站点-春夏秋冬代行者", "3177", "春夏秋冬代行者", "晓佳奈", "四季物语", "/img/3177s.jpg"),
+    ("用户反馈-文学少女", "2388", "文学少女", "野村美月", "远子学姐", "/img/2388s.jpg"),
+    ("中文书名含数字", "1001", "Re从零开始的异世界生活", "长月达平", "异世界", ""),
+    ("带特殊字符", "2002", "转生史莱姆", "伏濑", "转生", "/img/2002s.jpg"),
+    ("短书名", "33", "遮天", "辰东", "仙侠", ""),
+    ("日系混排", "4400", "魔法少女小圆", "虚渊玄", "魔法", "/img/4400s.jpg"),
+    ("无封面", "9001", "无封面书", "某作者", "简介", ""),
+    ("无简介", "9002", "无简介书", "某作者", "", "/img/9002s.jpg"),
+    ("长标题", "9003", "这个书名非常之长用来测试边界情况没有任何问题", "作者", "长", ""),
+    ("英文混排", "9004", "DATE A LIVE", "橘公司", "约会", "/img/9004s.jpg"),
+])
+def test_web_detail_search_ten_cases(case):
+    """10 组搜书名场景：唯一命中跳详情页后都能解析出正确书卡。"""
+    from gui.bili_core import extract_results
+
+    label, book_id, title, author, intro, cover = case
+    url = f"https://www.bilinovel.net/novel/{book_id}.html"
+    html = _detail_html(title, author, intro, cover)
+    results = extract_results(html, url)
+
+    assert len(results) == 1, f"[{label}] 应解析出 1 条书卡"
+    card = results[0]
+    assert card["id"] == book_id, f"[{label}] id 错误"
+    assert card["title"] == title, f"[{label}] 书名错误"
+    assert card["author"] == author, f"[{label}] 作者错误"
+    assert card["source"] == "bilinovel", f"[{label}] 来源错误"
+    assert card["url"] == url, f"[{label}] URL 错误"
+    assert card["intro"] == intro, f"[{label}] 简介错误"
+    if cover:
+        assert card["cover"].endswith(cover.split("/")[-1]), f"[{label}] 封面错误"
+
+
+def test_web_author_parse_strips_svg_prefix():
+    """作者搜索结果里 .book-author 含 <svg><title>作者</title>，应取干净作者名。"""
+    from gui.bili_core import parse_search_html
+
+    html = """
+    <div class="page page-finish"><div><div class="module"><ol>
+      <li><a href="/novel/3177.html"><div class="book-cell">
+        <div class="book-title-x"><h4>春夏秋冬代行者</h4></div>
+        <div class="book-meta"><div class="book-meta-l">
+          <span class="book-author"><svg><title>作者</title></svg><span class="hot">晓佳奈</span></span>
+        </div></div>
+      </div></a></li>
+    </ol></div></div></div>
+    """
+    results, _ = parse_search_html(html, "https://www.bilinovel.net/search.html")
+    assert len(results) == 1
+    assert results[0]["author"] == "晓佳奈"
+    assert "作者" not in results[0]["author"]
 
 
 def test_web_page_number_from_url():
