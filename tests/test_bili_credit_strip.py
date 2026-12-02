@@ -104,3 +104,73 @@ def test_strip_credit_can_be_disabled():
     </div>"""
     out = extract_text(html, strip_credit=False)
     assert "台版 转自" in out and "仅供个人学习" in out
+
+
+def test_traditional_credit_block_removed():
+    """繁体录入组声明（轻书架 / acgdmzy / 資訊）整块删除。"""
+    html = """<div id="acontent">
+    <p>輕之國度×天使動漫錄入組</p><p>插畫：MIKEOU</p>
+    <p>譯者：xxx</p><p>圖源：終焉之月</p><p>掃圖：方俱滅</p>
+    <p>錄入：方俱滅</p><p>校對：lulu男</p><p>修圖：輕之國度錄入組</p>
+    <p>輕書架：https://www.acgdmzy.com</p>
+    <p>僅供個人學習交流使用，禁作商業用途</p>
+    <p>下載後請在24小時內刪除，LK與TSDM不負擔任何責任</p>
+    <p>請尊重翻譯、掃圖、錄入、校對的辛勤勞動</p>
+    <p>轉載請保留完整的資訊，否則往後一律禁止</p>
+    <p>★正文第一段。</p>
+    </div>"""
+    out = extract_text(html)
+    for mark in (
+        "輕之國度", "天使動漫錄入組", "插畫：", "譯者：", "圖源：",
+        "掃圖：", "錄入：", "校對：", "修圖：", "acgdmzy", "僅供個人學習",
+        "禁作商業用途", "24小時內刪除", "請尊重翻譯", "轉載請保留完整的資訊",
+    ):
+        assert mark not in out, f"声明未清除：{mark}"
+    assert "★正文第一段。" in out
+
+
+def test_zixun_variant_removed():
+    """「转载请保留资讯」与「24小时内删除」简体变体均被清除。"""
+    html = """<div id="acontent">
+    <p>台版 转自 轻之国度</p><p>作者：镜游</p>
+    <p>插画：MIKEOU</p><p>转载请保留资讯</p>
+    <p>下载后请在24小时内删除，LK不负担任何责任</p>
+    <p>★正文第一段。</p>
+    </div>"""
+    out = extract_text(html)
+    assert "转载请保留资讯" not in out and "24小时内删除" not in out
+    assert "★正文第一段。" in out
+
+
+def test_scattered_credit_lines_removed():
+    """真实乱序样本：声明行重复、夹在正文之间，正文必须完整保留。"""
+    html = """<div id="acontent">
+    <p>台版 转自 轻之国度×天使动漫录入组</p>
+    <p>修图：轻国录入组</p><p>作者：赤石赫々</p>
+    <p>插画：夜ノみつき</p><p>译者：陈士晋</p><p>简介：</p>
+    <p>图源：樱木真乃</p><p>扫图：linpop</p><p>录入：轻国录入组</p>
+    <p>穷究魔术之道的究极魔术师提尔，过去曾不为人知地屡次拯救世界。</p>
+    <p>译者：陈士晋</p><p>校对：kid</p>
+    <p>学园的课程对提尔等同儿戏，他凭着压倒性的魔力吸引全校的瞩目。</p>
+    <p>轻之国度：www.lightnovel.cn</p><p>插画：夜ノみつき</p>
+    <p>仅供个人学习交流使用，禁作商业用途</p>
+    <p>天使动漫：www.tsdm39.net</p>
+    <p>下载后请在24小时内删除，LK与TSDM不负担任何责任</p>
+    <p>请尊重翻译、扫图、录入、校对的辛勤劳动</p>
+    <p>转载请保留完整的资讯，否则往后一律禁止</p>
+    <p>简介：</p><p>扫图：linpop</p><p>录入：轻国录入组</p>
+    <p>而对于拯救世界到腻的提尔，竟然想利用世界危机来为亚莉耶塔修行！？</p>
+    <p>校对：kid</p>
+    <p>※黑白插图已内嵌正文※＋点击可查看完整插图，!!注意有剧透＋</p>
+    </div>"""
+    out = extract_text(html)
+    for mark in (
+        "台版 转自", "轻之国度", "天使动漫", "修图：", "作者：", "插画：",
+        "译者：", "简介：", "图源：", "扫图：", "录入：", "校对：",
+        "仅供个人学习", "24小时内删除", "请尊重翻译", "转载请保留完整的资讯",
+    ):
+        assert mark not in out, f"声明未清除：{mark}"
+    assert "穷究魔术之道的究极魔术师提尔" in out
+    assert "学园的课程对提尔等同儿戏" in out
+    assert "而对于拯救世界到腻的提尔" in out
+    assert "※黑白插图已内嵌正文※" in out

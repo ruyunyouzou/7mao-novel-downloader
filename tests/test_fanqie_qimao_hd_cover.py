@@ -353,3 +353,115 @@ def test_qimao_done_not_overwritten_by_progress100(qapp, tmp_path, monkeypatch):
         assert "已清晰化" in text, f"未显示完成文案: {text}"
     finally:
         dlg.close()
+
+
+def test_hd_target_combo_exists(qapp, monkeypatch):
+    """所有封面高清化分组都要有 4x / 2K / 4K 输出档位和独立强制按钮。"""
+    import gui.download_dialog as dd
+    from PySide6.QtWidgets import QPushButton
+
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+    for source, attr, force_attr in (
+        ("wenku8", "hd_target_combo", "hd_force_btn"),
+        ("fanqie", "fanqie_hd_target_combo", "fanqie_hd_force_btn"),
+        ("qimao", "qimao_hd_target_combo", "qimao_hd_force_btn"),
+    ):
+        dlg = dd.DownloadDialog({"source": source, "id": "1", "title": "测试"})
+        try:
+            combo = getattr(dlg, attr, None)
+            assert combo is not None, f"{source} 缺少输出档位下拉框"
+            assert {combo.itemData(i) for i in range(combo.count())} == {
+                0, 2048, 3840}
+            force = getattr(dlg, force_attr, None)
+            assert force is not None, f"{source} 缺少强制清晰化按钮"
+            assert isinstance(force, QPushButton), \
+                f"{source} 强制清晰化应为独立按钮而非勾选框"
+        finally:
+            dlg.close()
+
+
+def test_worker_passes_target_to_upscale(qapp, tmp_path, monkeypatch):
+    """清晰化 worker 必须把用户选的 2K/4K 档位传给超分后端。"""
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+
+    src = _write(tmp_path)
+    big = _write(tmp_path, "imported_hd.png", 1024, 2048)
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: False)
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    called = {}
+
+    def fake_upscale(path, out_path="", **kw):
+        called.update(kw)
+        return big
+
+    monkeypatch.setattr(chd, "upscale", fake_upscale)
+    worker = dd._UserCoverEnhanceWorker(src, target_long_edge=2048)
+    box = {}
+    worker.done.connect(lambda p, m: box.update(path=p, msg=m))
+    worker.run()
+    assert box.get("path") == big
+    assert called.get("target_long_edge") == 2048
+
+
+def test_force_upscale_overrides_hd_skip(qapp, tmp_path, monkeypatch):
+    """官方大图尺寸达标时，点强制清晰化按钮仍必须走 AI 超分。"""
+    import gui.download_dialog as dd
+    import gui.cover_hd as chd
+
+    src = _write(tmp_path, "official.jpg", 600, 860)
+    big = _write(tmp_path, "official_hd.png", 2400, 3440)
+    monkeypatch.setattr(chd, "is_hd_image", lambda p: True)
+    monkeypatch.setattr(chd, "supported", lambda: True)
+    called = {"n": 0}
+
+    def fake_upscale(path, out_path="", **kw):
+        called["n"] += 1
+        called["force"] = kw.get("force")
+        return big
+
+    monkeypatch.setattr(chd, "upscale", fake_upscale)
+
+    # 不强制：默认跳过，仍返回原图
+    w1 = dd._BookCoverEnhanceWorker({"id": "1"}, src)
+    box1 = {}
+    w1.done.connect(lambda p, m: box1.update(path=p, msg=m))
+    w1.run()
+    assert box1.get("path") == src
+    assert "默认跳过" in box1.get("msg", "")
+    assert called["n"] == 0
+
+    # 强制：即使 is_hd_image 为真也跑超分
+    w2 = dd._BookCoverEnhanceWorker({"id": "1"}, src, force=True)
+    box2 = {}
+    w2.done.connect(lambda p, m: box2.update(path=p, msg=m))
+    w2.run()
+    assert box2.get("path") == big
+    assert called["n"] == 1
+
+
+def test_force_buttons_trigger_force_true(qapp, monkeypatch):
+    """各书源的独立强制清晰化按钮点击后，必须以 force=True 触发对应处理函数。"""
+    import gui.download_dialog as dd
+
+    monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
+                        lambda self, *a, **k: None, raising=False)
+    # (书源, 按钮属性, 被触发的方法名)
+    cases = (
+        ("wenku8", "hd_force_btn", "_hd_enhance_current"),
+        ("fanqie", "fanqie_hd_force_btn", "_fanqie_upscale_imported"),
+        ("qimao", "qimao_hd_force_btn", "_qimao_hd_enhance_book"),
+    )
+    for source, btn_attr, method in cases:
+        dlg = dd.DownloadDialog({"source": source, "id": "1", "title": "测试"})
+        calls = {}
+        monkeypatch.setattr(
+            dlg, method,
+            lambda force=False, _m=method, **k: calls.__setitem__(_m, force))
+        try:
+            getattr(dlg, btn_attr).click()
+            assert calls.get(method) is True, \
+                f"{source} 点强制按钮未以 force=True 触发 {method}"
+        finally:
+            dlg.close()

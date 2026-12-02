@@ -13,6 +13,7 @@
 
 2. AI 超分放大（Real-ESRGAN ncnn-vulkan）
    - 把 217x310 的压缩小图放大 4 倍并去压缩伪影，用于封面/插图观感增强。
+   - 可选 2K/4K 长边输出：4x AI 不够时再跑一次 4x，缩放到 2048/3840 长边。
    - **不打包进软件**：首次使用时按需下载官方 Windows 绿色包（约 43MB，含
      exe+模型）到 ~/.qimao_gui/cover_hd/，之后复用。避免软件本体体积暴增。
    - 需要 Vulkan 支持（核显/N卡/AMD 均可）；无 Vulkan 或下载失败时降级，
@@ -36,6 +37,19 @@ from typing import Callable, Optional, Tuple
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".qimao_gui", "cover_hd")
 EXE_NAME = "realesrgan-ncnn-vulkan.exe"
 MODEL_DEFAULT = "realesrgan-x4plus-anime"  # 动漫插画专用，封面效果最佳
+
+# Real-ESRGAN ncnn-vulkan 的 -s 只支持 2/3/4，且上游 2x/3x 有裁切风险，
+# 因此 AI 推理固定跑满 4x；更大的 2K/4K 输出通过「二次 4x + 目标缩放」实现。
+AI_SCALE = 4
+TARGET_4X = 0
+TARGET_2K = 2048
+TARGET_4K = 3840
+TARGET_CHOICES: Tuple[Tuple[int, str], ...] = (
+    (TARGET_4X, "4× 原比例（最快，细节最稳）"),
+    (TARGET_2K, "2K 长边 2048（深度增强）"),
+    (TARGET_4K, "4K 长边 3840（深度增强，较慢）"),
+)
+SETTINGS_KEY = "cover_hd_target_long_edge"
 
 # 官方完整包（exe + 全部模型），解压即用；仅 Windows 桌面版使用
 _UPLOADER_URL = (
@@ -91,6 +105,68 @@ def image_size(path: str) -> Tuple[int, int]:
             return int(im.size[0]), int(im.size[1])
     except Exception:  # noqa: BLE001
         return 0, 0
+
+
+def normalize_target(value) -> int:
+    """把用户选择的输出档位归一到 0 / 2048 / 3840。"""
+    try:
+        v = int(value or 0)
+    except (TypeError, ValueError):
+        return TARGET_4X
+    return v if v in (TARGET_2K, TARGET_4K) else TARGET_4X
+
+
+def configured_target() -> int:
+    """读取持久化的超分输出档位；读失败退回 4×。"""
+    try:
+        from .datastore import DataStore
+        return normalize_target(DataStore().settings_get(SETTINGS_KEY, TARGET_4X))
+    except Exception:  # noqa: BLE001
+        return TARGET_4X
+
+
+def set_configured_target(value) -> int:
+    """持久化超分输出档位，返回归一化后的值。"""
+    target = normalize_target(value)
+    try:
+        from .datastore import DataStore
+        DataStore().settings_set(SETTINGS_KEY, target)
+    except Exception:  # noqa: BLE001
+        pass
+    return target
+
+
+def _resize_to_target(path: str, target_long_edge: int) -> str:
+    """把 AI 结果按长边缩放到 2K/4K，并做轻度锐化。
+
+    注意：这是输出尺寸放大，不会凭空产生原图不存在的细节；真正的细节来自
+    前面的 Real-ESRGAN 推理。锐化只补偿缩放带来的柔化，不做重手处理。
+    """
+    target = normalize_target(target_long_edge)
+    if not target or not path or not os.path.isfile(path):
+        return path
+    try:
+        from PIL import Image, ImageFilter
+        with Image.open(path) as im:
+            w, h = im.size
+            long_edge = max(w, h)
+            if long_edge <= 0:
+                return path
+            # 二次 AI 后的 16x 往往超过 2K/4K 目标，需要缩回去；只有完全
+            # 相等才跳过缩放，避免无意义的重编码。
+            if long_edge == target:
+                return path
+            scale = target / float(long_edge)
+            size = (max(1, int(round(w * scale))),
+                    max(1, int(round(h * scale))))
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+            out = im.convert("RGB").resize(size, resample)
+            out = out.filter(ImageFilter.UnsharpMask(
+                radius=1.2, percent=90, threshold=3))
+            out.save(path, format="PNG")
+            return path
+    except Exception:  # noqa: BLE001
+        return path
 
 
 def is_hd_image(path: str) -> bool:
@@ -338,29 +414,19 @@ def ensure_tool(progress_cb: Optional[Callable[[int], None]] = None) -> bool:
     return _download_tool(progress_cb)
 
 
-def upscale(src_path: str, out_path: str = "", scale: int = 4,
-            model: str = MODEL_DEFAULT,
-            progress_cb: Optional[Callable[[int], None]] = None) -> str:
-    """用 Real-ESRGAN 把图片超分放大。返回输出路径；失败返回空串。
-
-    - src_path: 源图（本地文件）
-    - out_path: 输出路径，缺省为源图同目录 _hd.png
-    - 失败（无 exe / 无 Vulkan / 进程异常）一律返回空串，不抛异常。
-    """
-    if not src_path or not os.path.isfile(src_path):
-        return ""
-    if not ensure_tool(progress_cb):
-        return ""
-    out_path = out_path or output_path_for(src_path)
-    exe = exe_path()
+def _run_esrgan(src_path: str, out_path: str, model: str,
+                tta: bool = True) -> bool:
+    """跑一次 Real-ESRGAN 4x 推理；失败返回 False。"""
     cmd = [
-        exe,
+        exe_path(),
         "-i", src_path,
         "-o", out_path,
         "-n", model,
-        "-s", str(scale),
+        "-s", str(AI_SCALE),
         "-f", "png",
     ]
+    if tta:
+        cmd.append("-x")  # TTA 多尺度增强，封面细节更稳，速度略慢
     try:
         startupinfo = None
         if os.name == "nt":
@@ -368,18 +434,76 @@ def upscale(src_path: str, out_path: str = "", scale: int = 4,
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
             startupinfo.wShowWindow = 0
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=180,
+            cmd, capture_output=True, text=True, timeout=360,
             startupinfo=startupinfo,
             cwd=CACHE_DIR,
         )
+        if proc.returncode != 0:
+            # 老版本绿色包可能没有 -x；退回无 TTA 再试一次。
+            if tta:
+                return _run_esrgan(src_path, out_path, model, tta=False)
+            return False
+        return os.path.isfile(out_path) and os.path.getsize(out_path) > 1024
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
+            model: str = MODEL_DEFAULT,
+            target_long_edge: Optional[int] = None,
+            progress_cb: Optional[Callable[[int], None]] = None) -> str:
+    """用 Real-ESRGAN 把图片超分放大。返回输出路径；失败返回空串。
+
+    - src_path: 源图（本地文件）
+    - out_path: 输出路径，缺省为源图同目录 _hd.png
+    - scale: 兼容旧参数；ncnn-vulkan 的 2x/3x 有裁切风险，固定用 4x 推理
+    - target_long_edge: 0=仅 4x；2048=2K；3840=4K（按长边）。None=读持久化设置
+    - 失败（无 exe / 无 Vulkan / 进程异常）一律返回空串，不抛异常。
+
+    2K/4K 流程：先 4x AI（TTA）；若 4x 结果长边仍小于目标，再跑一次 4x AI，
+    最后 Lanczos + 轻度锐化缩放到目标长边。尺寸更大，但不会凭空生成细节。
+    """
+    if not src_path or not os.path.isfile(src_path):
+        return ""
+    if not ensure_tool(progress_cb):
+        return ""
+    target = normalize_target(
+        configured_target() if target_long_edge is None else target_long_edge)
+    out_path = out_path or output_path_for(src_path)
+    base, ext = os.path.splitext(out_path)
+    ext = ext or ".png"
+    tmp1 = base + "_esrgan1.png"
+    tmp2 = base + "_esrgan2.png"
+    try:
+        if not _run_esrgan(src_path, tmp1, model, tta=True):
+            return ""
+        final = tmp1
+        w, h = image_size(tmp1)
+        if target and max(w, h) and max(w, h) < target:
+            # 4x 还不够到 2K/4K：再跑一次 4x（总 16x），再由 _resize_to_target
+            # 缩放到目标长边；二次 AI 比单纯插值更能保住线条细节。
+            if not _run_esrgan(tmp1, tmp2, model, tta=True):
+                final = tmp1
+            else:
+                final = tmp2
+        if target:
+            final = _resize_to_target(final, target)
+        if final != out_path:
+            shutil.copyfile(final, out_path)
         if progress_cb:
             progress_cb(100)
-        if proc.returncode == 0 and os.path.isfile(out_path) \
-                and os.path.getsize(out_path) > 1024:
+        if os.path.isfile(out_path) and os.path.getsize(out_path) > 1024:
             return out_path
         return ""
     except Exception:  # noqa: BLE001
         return ""
+    finally:
+        for tmp in (tmp1, tmp2):
+            try:
+                if tmp != out_path and os.path.isfile(tmp):
+                    os.remove(tmp)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def supported() -> bool:

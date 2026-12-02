@@ -108,7 +108,14 @@ def _ai_hd_cover_fallback(book_id) -> bytes:
     except Exception:  # noqa: BLE001
         pass
     # 2) 之前超分过的结果直接复用（零开销）
-    cache_path = os.path.join(_HD_FALLBACK_DIR, f"{book_id}_hd.png")
+    # 档位写进文件名，避免用户从 4x 切到 2K/4K 后仍命中旧的小尺寸缓存。
+    try:
+        from gui import cover_hd as _chd
+        target = _chd.configured_target()
+    except Exception:  # noqa: BLE001
+        target = 0
+    suffix = {2048: "2k", 3840: "4k"}.get(target, "4x")
+    cache_path = os.path.join(_HD_FALLBACK_DIR, f"{book_id}_hd_{suffix}.png")
     try:
         if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 1024:
             with open(cache_path, "rb") as f:

@@ -112,10 +112,12 @@ class _CoverHDWorker(QThread):
     progress = Signal(int)      # 下载/超分进度 0-100
     status = Signal(str)        # 过程提示
 
-    def __init__(self, mode: str, payload: str = "", parent=None) -> None:
+    def __init__(self, mode: str, payload: str = "", parent=None,
+                 target_long_edge: int = 0) -> None:
         super().__init__(parent)
         self.mode = mode        # api_search / url / upscale
         self.payload = payload
+        self.target_long_edge = int(target_long_edge or 0)
         _orphan_cover_hd_workers.add(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
@@ -126,6 +128,7 @@ class _CoverHDWorker(QThread):
                 self.status.emit("正在准备超分工具（首次需下载约 43MB）…")
                 out = cover_hd.upscale(
                     self.payload,
+                    target_long_edge=self.target_long_edge,
                     progress_cb=lambda p: self.progress.emit(p),
                 )
                 if out and os.path.isfile(out):
@@ -168,10 +171,13 @@ class _BookCoverEnhanceWorker(QThread):
     status = Signal(str)
 
     def __init__(self, book: Dict[str, Any], source_path: str = "",
-                 parent=None) -> None:
+                 parent=None, target_long_edge: int = 0,
+                 force: bool = False) -> None:
         super().__init__(parent)
         self.book = dict(book or {})
         self.source_path = str(source_path or "")
+        self.target_long_edge = int(target_long_edge or 0)
+        self.force = bool(force)
         _orphan_cover_hd_workers.add(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
@@ -187,16 +193,19 @@ class _BookCoverEnhanceWorker(QThread):
             if not (src and os.path.isfile(src)):
                 self.done.emit("", "未能读取本书封面，请稍后重试或用更多方式")
                 return
-            if cover_hd.is_hd_image(src):
-                # 头图线程已经拿到官方大图（≥300×420），直接用，不盲目放大。
-                self.done.emit(src, "已获取到官方高清封面，无需清晰化")
+            if cover_hd.is_hd_image(src) and not self.force:
+                # 头图线程已经拿到官方大图（≥300×420），默认直接用；
+                # 用户点「强制 AI 清晰化」按钮后即使尺寸达标也继续超分。
+                self.done.emit(
+                    src, "已获取到官方高清封面，默认跳过清晰化；想更清晰可点「强制 AI 清晰化」按钮")
                 return
             if not cover_hd.supported():
                 self.done.emit(src, "当前系统不支持 AI 清晰化，已保留本书原封面")
                 return
             self.status.emit("正在 AI 清晰化本书封面…")
             out = cover_hd.upscale(
-                src, progress_cb=lambda p: self.progress.emit(p))
+                src, target_long_edge=self.target_long_edge,
+                progress_cb=lambda p: self.progress.emit(p))
             if out and os.path.isfile(out):
                 self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
             else:
@@ -219,9 +228,12 @@ class _UserCoverEnhanceWorker(QThread):
     progress = Signal(int)
     status = Signal(str)
 
-    def __init__(self, src_path: str, parent=None) -> None:
+    def __init__(self, src_path: str, parent=None,
+                 target_long_edge: int = 0, force: bool = False) -> None:
         super().__init__(parent)
         self.src_path = str(src_path or "")
+        self.target_long_edge = int(target_long_edge or 0)
+        self.force = bool(force)
         _orphan_cover_hd_workers.add(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
@@ -232,15 +244,16 @@ class _UserCoverEnhanceWorker(QThread):
             if not (src and os.path.isfile(src)):
                 self.done.emit("", "未找到图片文件，请重新选择")
                 return
-            if cover_hd.is_hd_image(src):
-                self.done.emit(src, "这张图已经很清晰（≥300×420），无需再放大")
+            if cover_hd.is_hd_image(src) and not self.force:
+                self.done.emit(src, "这张图尺寸已达标（≥300×420），默认跳过；想更清晰可点「强制 AI 清晰化」按钮")
                 return
             if not cover_hd.supported():
                 self.done.emit(src, "当前系统不支持 AI 清晰化，已使用原图（仅 Windows + Vulkan 可用）")
                 return
             self.status.emit("正在 AI 清晰化导入的图片…")
             out = cover_hd.upscale(
-                src, progress_cb=lambda p: self.progress.emit(p))
+                src, target_long_edge=self.target_long_edge,
+                progress_cb=lambda p: self.progress.emit(p))
             if out and os.path.isfile(out):
                 self.done.emit(out, "已清晰化，将用作本次封面")
             else:
@@ -263,9 +276,12 @@ class _BookCoverFetchEnhanceWorker(QThread):
     progress = Signal(int)
     status = Signal(str)
 
-    def __init__(self, book: Dict[str, Any], parent=None) -> None:
+    def __init__(self, book: Dict[str, Any], parent=None,
+                 target_long_edge: int = 0, force: bool = False) -> None:
         super().__init__(parent)
         self.book = dict(book or {})
+        self.target_long_edge = int(target_long_edge or 0)
+        self.force = bool(force)
         _orphan_cover_hd_workers.add(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
@@ -279,15 +295,16 @@ class _BookCoverFetchEnhanceWorker(QThread):
             if not (src and os.path.isfile(src)):
                 self.done.emit("", "未能读取本书封面，请改用「导入自己的图片」")
                 return
-            if cover_hd.is_hd_image(src):
-                self.done.emit(src, "本书封面已足够清晰（≥300×420），直接使用")
+            if cover_hd.is_hd_image(src) and not self.force:
+                self.done.emit(src, "本书封面尺寸已达标（≥300×420），默认跳过；想更清晰可点「强制 AI 清晰化」按钮")
                 return
             if not cover_hd.supported():
                 self.done.emit(src, "当前系统不支持 AI 清晰化，已使用本书原封面")
                 return
             self.status.emit("正在 AI 清晰化本书封面…")
             out = cover_hd.upscale(
-                src, progress_cb=lambda p: self.progress.emit(p))
+                src, target_long_edge=self.target_long_edge,
+                progress_cb=lambda p: self.progress.emit(p))
             if out and os.path.isfile(out):
                 self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
             else:
@@ -570,6 +587,10 @@ class DownloadDialog(QDialog):
             self.official_cover_label.setStyleSheet("color: #888;")
             row_pick.addWidget(self.official_cover_label, 1)
             g_lay.addLayout(row_pick)
+            self._add_hd_target_selector(g_lay, "fanqie_hd_target_combo")
+            self._add_hd_force_button(
+                g_lay, "fanqie_hd_force_btn",
+                lambda: self._fanqie_upscale_imported(force=True))
             # 清晰化状态/进度（仅导入图片后可见）
             self.fanqie_hd_status = QLabel("")
             self.fanqie_hd_status.setWordWrap(True)
@@ -618,6 +639,7 @@ class DownloadDialog(QDialog):
             hint.setWordWrap(True)
             hint.setStyleSheet("color: #888;")
             g_lay.addWidget(hint)
+            self._add_hd_target_selector(g_lay, "hd_target_combo")
 
             # ---- 主视觉区：预览 + 状态/进度 横向排列，节省高度 ----
             prev_row = QHBoxLayout()
@@ -650,6 +672,9 @@ class DownloadDialog(QDialog):
             enhance_btn.setToolTip(tr("dlg.hd_enhance_tip"))
             enhance_btn.clicked.connect(self._hd_enhance_current)
             g_lay.addWidget(enhance_btn)
+            self._add_hd_force_button(
+                g_lay, "hd_force_btn",
+                lambda: self._hd_enhance_current(force=True))
 
             # ---- 单独下载封面到本地图片文件（与 EPUB 封面无关）----
             save_btn = QPushButton(tr("dlg.hd_save"))
@@ -730,6 +755,7 @@ class DownloadDialog(QDialog):
             hint.setWordWrap(True)
             hint.setStyleSheet("color: #888;")
             q_lay.addWidget(hint)
+            self._add_hd_target_selector(q_lay, "qimao_hd_target_combo")
 
             prev_row = QHBoxLayout()
             prev_row.setSpacing(12)
@@ -760,6 +786,9 @@ class DownloadDialog(QDialog):
             q_enhance.setToolTip(tr("dlg.qimao_hd_enhance_tip"))
             q_enhance.clicked.connect(self._qimao_hd_enhance_book)
             q_lay.addWidget(q_enhance)
+            self._add_hd_force_button(
+                q_lay, "qimao_hd_force_btn",
+                lambda: self._qimao_hd_enhance_book(force=True))
 
             q_clear = QPushButton(tr("dlg.hd_clear"))
             q_clear.clicked.connect(self._qimao_hd_clear)
@@ -1380,13 +1409,16 @@ class DownloadDialog(QDialog):
                 tr("dlg.hd_source_hd") if self._hd_source_is_hd
                 else tr("dlg.hd_source_ready"))
 
-    def _hd_enhance_current(self) -> None:
-        """一键清晰化本书自带封面（无需用户导入任何图片）。"""
+    def _hd_enhance_current(self, force: bool = False) -> None:
+        """一键清晰化本书自带封面；force=True 时绕过官方大图跳过逻辑。"""
         if self.hd_status_label is not None:
             self.hd_status_label.setText(tr("dlg.hd_enhancing"))
         if self.hd_progress is not None:
             self.hd_progress.setText("0%")
-        worker = _BookCoverEnhanceWorker(self.book, self.hd_source_path)
+        worker = _BookCoverEnhanceWorker(
+            self.book, self.hd_source_path,
+            target_long_edge=self._current_hd_target(),
+            force=bool(force))
         self._hd_start_worker(worker)
 
     def _hd_save_cover(self) -> None:
@@ -1453,6 +1485,71 @@ class DownloadDialog(QDialog):
             lambda p: self.hd_progress.setText(f"{p}%") if self.hd_progress else None)
         worker.start()
 
+    def _add_hd_target_selector(self, layout, attr: str) -> QComboBox:
+        """往高清化分组加「AI 超分输出档位」下拉框，三处分组共用。"""
+        from . import cover_hd as _chd
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr("dlg.hd_target")))
+        combo = QComboBox()
+        combo.setObjectName(attr)
+        for value, key in (
+            (_chd.TARGET_4X, "dlg.hd_target_4x"),
+            (_chd.TARGET_2K, "dlg.hd_target_2k"),
+            (_chd.TARGET_4K, "dlg.hd_target_4k"),
+        ):
+            combo.addItem(tr(key), value)
+        idx = combo.findData(_chd.configured_target())
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        combo.setToolTip(tr("dlg.hd_target_tip"))
+        combo.currentIndexChanged.connect(
+            lambda _i, c=combo: self._on_hd_target_changed(c))
+        row.addWidget(combo, 1)
+        layout.addLayout(row)
+        setattr(self, attr, combo)
+        return combo
+
+    def _add_hd_force_button(self, layout, attr: str, callback) -> QPushButton:
+        """添加独立「强制 AI 清晰化」按钮；点它就绕过官方大图跳过逻辑。"""
+        btn = QPushButton(tr("dlg.hd_force"))
+        btn.setObjectName(attr)
+        btn.setToolTip(tr("dlg.hd_force_tip"))
+        btn.clicked.connect(callback)
+        layout.addWidget(btn)
+        setattr(self, attr, btn)
+        return btn
+
+    def _on_hd_target_changed(self, combo: QComboBox) -> None:
+        """档位变化即持久化，并同步本弹窗内其它高清化分组的档位。"""
+        from . import cover_hd as _chd
+        try:
+            value = int(combo.currentData() or 0)
+        except (TypeError, ValueError):
+            value = 0
+        _chd.set_configured_target(value)
+        for attr in ("hd_target_combo", "fanqie_hd_target_combo",
+                     "qimao_hd_target_combo"):
+            other = getattr(self, attr, None)
+            if other is None or other is combo:
+                continue
+            idx = other.findData(value)
+            if idx >= 0 and other.currentIndex() != idx:
+                other.blockSignals(True)
+                other.setCurrentIndex(idx)
+                other.blockSignals(False)
+
+    def _current_hd_target(self) -> int:
+        """本次清晰化使用的输出档位（长边像素，0 表示仅 4x）。"""
+        for attr in ("fanqie_hd_target_combo", "qimao_hd_target_combo",
+                     "hd_target_combo"):
+            combo = getattr(self, attr, None)
+            if combo is not None:
+                try:
+                    return int(combo.currentData() or 0)
+                except (TypeError, ValueError):
+                    return 0
+        return 0
+
     def _hd_toggle_more(self, checked: bool = False) -> None:
         """展开/收起次要方式（URL、识图、辅助按钮）。
 
@@ -1501,7 +1598,8 @@ class DownloadDialog(QDialog):
             if self.hd_status_label is not None:
                 self.hd_status_label.setText(tr("dlg.hd_unsupported"))
             return
-        w = _CoverHDWorker("upscale", src)
+        w = _CoverHDWorker("upscale", src,
+                           target_long_edge=self._current_hd_target())
         self._hd_start_worker(w)
 
     # ---------- 番茄：对用户导入的图做 AI 清晰化 ----------
@@ -1511,7 +1609,7 @@ class DownloadDialog(QDialog):
             lbl.setText(text)
             lbl.setVisible(bool(show and text))
 
-    def _fanqie_upscale_imported(self) -> None:
+    def _fanqie_upscale_imported(self, force: bool = False) -> None:
         """把**用户自己导入的那张封面图**做 AI 超分，结果替换本次封面。
 
         这是番茄的诉求：封面由用户导入，清晰化的对象就是这一张，不去联网
@@ -1526,7 +1624,9 @@ class DownloadDialog(QDialog):
             self._fanqie_set_status(tr("dlg.hd_unsupported"))
             return
         self._fanqie_set_status(tr("dlg.hd_enhancing"))
-        worker = _UserCoverEnhanceWorker(src)
+        worker = _UserCoverEnhanceWorker(
+            src, target_long_edge=self._current_hd_target(),
+            force=bool(force))
         old = getattr(self, "_fanqie_hd_worker", None)
         if old is not None:
             for sig in (getattr(old, "done", None), getattr(old, "status", None),
@@ -1600,10 +1700,12 @@ class DownloadDialog(QDialog):
         label.setPixmap(QPixmap())
         label.setText(tr("dlg.hd_none_short"))
 
-    def _qimao_hd_enhance_book(self) -> None:
+    def _qimao_hd_enhance_book(self, force: bool = False) -> None:
         """一键清晰化本书原封面（七猫不需要用户导入任何图片）。"""
         self._qimao_set_status(tr("dlg.hd_enhancing"), "0%")
-        worker = _BookCoverFetchEnhanceWorker(self.book)
+        worker = _BookCoverFetchEnhanceWorker(
+            self.book, target_long_edge=self._current_hd_target(),
+            force=bool(force))
         old = getattr(self, "_qimao_hd_worker", None)
         if old is not None:
             for sig in (getattr(old, "done", None), getattr(old, "status", None),

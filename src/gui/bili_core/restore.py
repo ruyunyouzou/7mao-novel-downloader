@@ -14,11 +14,15 @@
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 
 from .chapterlog import ShuffleParams
+from ..credit_clean import (
+    is_credit_line as _is_shared_credit_line,
+    strip_all_credit_blocks,
+)
 
 _CONTENT_SELECTORS = ("#acontent", ".bcontent")
 _WS_RE = re.compile(r"\s+")
@@ -28,21 +32,10 @@ _AD_SELECTORS = (
     ".cgo", ".csgo", ".co", ".google-auto-placed", "ins.adsbygoogle", "center",
 )
 
-# ---- 转载/录入声明清洗（复用文库8全书通用规则，仅作用于哔哩内核） ----
-# 哔哩轻小说正文同样来自轻之国度/天使动漫等录入组，每卷首章附带录入组声明：
-# 分隔线 + 作者/插画/译者/扫图/录入/校对 + 免责声明。它不是正文，须删除。
-# 规则不绑定任何书名/人名，按字段标签 + 录入组标记识别，全书通用。
-_CREDIT_LABEL_RE = re.compile(
-    r"^\s*(作者|插图|插画|译者|翻译|图源|扫图|扫瞄|录入|修图|校对|台版|原作|责编|首发|"
-    r"二校|三校|初校|复校|排版|整理|制作|监制|统筹|校对|美编|封面|图源|提供)"
-    r"\s*[：:／/]")
-_CREDIT_MARK_RE = re.compile(
-    r"轻之国度|天使动漫|录入组|汉化组|翻译组|字幕组|仅供个人学习|禁作商业用途|"
-    r"24\s*小时内删除|请(尊重|体谅|理解).{0,24}(扫图|录入|校对|翻译|图源)|"
-    r"转载请.{0,4}保留信息|严禁转载|转载信息|卷首信息|"
-    r"所录入的每一本书里|扫图者有很大一部分功劳|转自|"
-    r"SOSG论坛|轻之国度|light[- ]?novel\.us|www\.sosg\.net")
-_CREDIT_RULE_RE = re.compile(r"^\s*[─—－\-_＝=]{6,}\s*$")
+# ---- 转载/录入声明清洗（共享通用规则，仅作用于哔哩内核） ----
+# 哔哩轻小说正文同样来自轻之国度/天使动漫等录入组，每卷首章附带录入组声明。
+# 简繁、站点域名、免责声明措辞差异极大，规则已收敛到 gui.credit_clean；
+# 这里保留薄封装以维持既有测试接口。
 
 # 站点偶发把这段提示拼在正文段落末尾（不是正文内容），会连带插图一起缺失。
 # 括号包裹 + 「加載失敗/加载失败」即可识别，不影响任何正常小说正文。
@@ -72,61 +65,16 @@ def _text_with_breaks(node: Tag) -> str:
 
 
 def _is_credit_line(line: str) -> bool:
-    s = line.strip()
-    if not s:
-        return False
-    return bool(_CREDIT_LABEL_RE.match(s) or _CREDIT_MARK_RE.search(s)
-                or _CREDIT_RULE_RE.match(s))
+    """测试兼容入口；实际规则见 gui.credit_clean.is_credit_line。"""
+    return _is_shared_credit_line(line)
 
 
 def strip_credit_block(lines: List[str]) -> List[str]:
     """删除录入组「转载信息」块，保留其余正文（全书通用）。
 
-    扫描所有行：找到连续声明行构成的块，当块内同时含「录入组标记」和
-    「字段标签」（或 ≥3 个字段），才判定为声明块整体删除。单行
-    「作者：xxx」或零散标注不会被误删——宁可漏删也不误删正文。
-
-    哔哩的声明常与「插图」标题同段、从第二行才开始，故不能只查章首首行。
+    详细判定见 :func:`gui.credit_clean.strip_all_credit_blocks`。
     """
-    n = len(lines)
-    out: List[str] = []
-    i = 0
-    while i < n:
-        if not _is_credit_line(lines[i]):
-            out.append(lines[i])
-            i += 1
-            continue
-        # 收集连续声明行块（允许块内空行）
-        j = i
-        labels: set = set()
-        marks = 0
-        block_start = i
-        while j < n and (j - block_start) < 30:
-            s = lines[j].strip()
-            if not s:
-                k = j + 1
-                while k < n and not lines[k].strip():
-                    k += 1
-                if k < n and _is_credit_line(lines[k]):
-                    j = k
-                    continue
-                break
-            if not _is_credit_line(s):
-                break
-            m = _CREDIT_LABEL_RE.match(s)
-            if m:
-                labels.add(m.group(1))
-            if _CREDIT_MARK_RE.search(s):
-                marks += 1
-            j += 1
-        # 判定块是否真为声明：标记 + 字段，或 3 个以上字段
-        is_credit = (marks >= 1 and len(labels) >= 1) or len(labels) >= 3
-        if is_credit:
-            i = j  # 整块丢弃
-        else:
-            out.append(lines[i])  # 单条零散行保留，不误删正文
-            i += 1
-    return out
+    return strip_all_credit_blocks(lines)
 
 
 def is_shuffle_paragraph(node) -> bool:
