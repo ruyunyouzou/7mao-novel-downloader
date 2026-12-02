@@ -30,12 +30,15 @@ from . import chapterlog, restore, fontmap
 from .browser import BrowserFallback
 from .chapterlog import ShuffleParams
 
-# 候选域名：.net 实测可达，.com 在国内网络常超时，linovelib 为 301 兜底。
+# 下载候选域名：.net 实测可达，.com 为同站镜像（目录/正文结构一致）。
+# 注意：linovelib.com 虽然 301 可达，但它的目录页/正文页是另一套 HTML 模板
+# （无 #volumes .catalog-volume / .volume-chapters），切过去会让 fetch_catalog
+# 解析出空目录、误报「目录获取为空（可能被风控或站点改版）」。因此下载内核
+# 的域名兜底只保留结构一致的两个站点；linovelib 仅用于搜索通道兼容。
 # 默认走 .net；单个域名失败时在 _get() 中自动切换，避免整本下载卡死。
 _SITE_CANDIDATES = (
     "https://www.bilinovel.net",
     "https://www.bilinovel.com",
-    "https://www.linovelib.com",
 )
 _SITE = _SITE_CANDIDATES[0]
 _SITE_ALT = _SITE_CANDIDATES[1]  # 兼容旧代码引用
@@ -534,7 +537,9 @@ class BiliBookSource(BookSource):
 
         if not pending:
             done_report(total)
-            return [cached.get(i, "") for i in range(total)]
+            texts = [cached.get(i, "") for i in range(total)]
+            self._prefetch_images(texts)
+            return texts
 
         results: Dict[int, str] = dict(cached)
         done_count = [len(cached)]
@@ -576,7 +581,11 @@ class BiliBookSource(BookSource):
                     results[i] = self.chapter_text(ctx, catalog[i], session, None) or ""
                 except Exception:  # noqa: BLE001
                     results[i] = ""
-        return [results.get(i, "") for i in range(total)]
+        texts = [results.get(i, "") for i in range(total)]
+        # 正文全部抓完后，并发预下载全部插图到缓存：渲染阶段 get_image 只读
+        # 缓存、不发网络、不受 6 秒图片限流，进度条 40% 后可瞬间完成。
+        self._prefetch_images(texts)
+        return texts
 
     def prefetch_book(self, book_id: str, session, on_progress=None):
         """全书预取一次，正文写入缓存，供多卷导出复用。
@@ -607,8 +616,66 @@ class BiliBookSource(BookSource):
 
     # ---------------------------------------------------------------- 图片
 
+    @staticmethod
+    def _is_image_bytes(raw: bytes) -> bool:
+        """校验图片魔数，拒绝把 403/404 的错误页当图片缓存。"""
+        return bool(
+            raw and (
+                raw.startswith(b"\xff\xd8\xff")
+                or raw.startswith(b"\x89PNG")
+                or raw[:6] in (b"GIF87a", b"GIF89a")
+                or (len(raw) >= 12 and raw[8:12] == b"WEBP")
+            )
+        )
+
+    def _prefetch_images(self, texts: List[str]) -> None:
+        """预取阶段并发下载正文里的全部插图到缓存（对齐文库8的快路径）。
+
+        设计要点（务必保持，避免引入下载失败）：
+        - 独立 session、不走 _img_limiter 的 6 秒间隔，否则并发下载失去意义；
+        - 低并发（3）+ 图片魔数校验，只把真实图片写入缓存；
+        - 失败的 URL **不写缓存**，渲染阶段 get_image() 查不到会回退到原网络
+          下载路径（带 _get 重试），因此预取失败绝不会比现状更差，更不会让
+          整本书失败（哔哩本就非「图书绑定」严格模式，缺图不阻断出书）；
+        - 整个过程吞异常，任何意外都不影响正文预取与出书。
+        """
+        try:
+            urls = [u for u in self.image_urls_in(texts)
+                    if u not in self._image_cache]
+            if not urls:
+                return
+            from concurrent.futures import ThreadPoolExecutor
+
+            def fetch(url: str) -> None:
+                try:
+                    session = self._session()
+                    resp = session.get(url, timeout=20)
+                    raw = resp.content or b""
+                    if self._is_image_bytes(raw):
+                        with self._lock:
+                            self._image_cache[url] = raw
+                except Exception:  # noqa: BLE001 - 单张失败不拖垮整本
+                    pass
+
+            workers = min(3, max(1, len(urls)))
+            pool = ThreadPoolExecutor(max_workers=workers)
+            try:
+                futures = [pool.submit(fetch, u) for u in urls]
+                for fut in futures:
+                    try:
+                        fut.result()
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                pool.shutdown(wait=True)
+        except Exception:  # noqa: BLE001 - 图片预取失败绝不影响出书
+            pass
+
     def get_image(self, url: str) -> bytes:
-        """供 build_txt 的 _ImageWriter 调用，下载插图字节。"""
+        """供 build_txt 的 _ImageWriter 调用，下载插图字节。
+
+        优先读预取缓存（渲染阶段纯内存）；未命中才走原网络下载兜底。
+        """
         url = str(url or "").strip()
         if not url:
             return b""
@@ -619,6 +686,8 @@ class BiliBookSource(BookSource):
             session = self._session()
             resp = self._get(session, url, image=True)
             data = resp.content
+            if not self._is_image_bytes(data):
+                data = b""
         except Exception:  # noqa: BLE001
             data = b""
         with self._lock:

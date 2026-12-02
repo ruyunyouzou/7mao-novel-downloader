@@ -342,6 +342,17 @@ def test_source_default_domain_is_dot_net():
     assert _SITE_CANDIDATES[0] == "https://www.bilinovel.net"
 
 
+def test_download_candidates_exclude_linovelib():
+    """下载兜底域名不能包含 linovelib：它是另一套模板，目录页无书籍结构，
+    切过去会让 fetch_catalog 解析出空目录、误报「目录获取为空」。
+    linovelib 只允许留在搜索通道（search._SEARCH_URLS）作兼容兜底。"""
+    from gui.bili_core.source import _SITE_CANDIDATES
+
+    assert "https://www.linovelib.com" not in _SITE_CANDIDATES
+    assert _SITE_CANDIDATES == (
+        "https://www.bilinovel.net", "https://www.bilinovel.com")
+
+
 def test_switch_domain_preserves_image_host():
     """切域名只影响站点本身，图片域名不能被改写。"""
     src = BiliBookSource(use_browser_fallback=False)
@@ -519,3 +530,59 @@ def test_volume_cover_bytes_uses_url(monkeypatch):
     calls.clear()
     assert src.volume_cover_bytes("不存在") == b""
     assert calls == []
+
+
+def test_prefetch_images_caches_real_images_only(monkeypatch):
+    """预取插图：只把真实图片写入缓存，失败/错误页不缓存（可回退网络下载）。"""
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    good = "https://img.example/good.jpg"
+    bad = "https://img.example/error.html"
+    texts = [f"正文[[WENKU8IMG:{good}]]继续", f"另一章[[WENKU8IMG:{bad}]]完"]
+
+    class _Resp:
+        def __init__(self, content):
+            self.content = content
+
+    def fake_session():
+        class _S:
+            def get(self, url, timeout=None):
+                if url == good:
+                    return _Resp(b"\xff\xd8\xffREALJPEG")
+                return _Resp(b"<html>403 Forbidden</html>")
+        return _S()
+
+    monkeypatch.setattr(src, "_session", fake_session)
+    src._prefetch_images(texts)
+
+    assert src._image_cache.get(good) == b"\xff\xd8\xffREALJPEG"
+    # 错误页魔数不符 → 不缓存，渲染阶段 get_image 会回退网络下载
+    assert bad not in src._image_cache
+
+
+def test_get_image_reads_prefetch_cache_without_network(monkeypatch):
+    """渲染阶段 get_image 命中预取缓存时，绝不发网络请求。"""
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    url = "https://img.example/cached.jpg"
+    src._image_cache[url] = b"\x89PNGcached"
+
+    def explode(*args, **kwargs):
+        raise AssertionError("命中缓存不应发网络请求")
+
+    monkeypatch.setattr(src, "_session", explode)
+    assert src.get_image(url) == b"\x89PNGcached"
+
+
+def test_is_image_bytes():
+    """图片魔数校验：接受常见格式，拒绝 HTML 错误页与空字节。"""
+    from gui.bili_core.source import BiliBookSource
+
+    assert BiliBookSource._is_image_bytes(b"\xff\xd8\xff...")
+    assert BiliBookSource._is_image_bytes(b"\x89PNG...")
+    assert BiliBookSource._is_image_bytes(b"GIF89a......")
+    assert BiliBookSource._is_image_bytes(b"RIFF____WEBP")
+    assert not BiliBookSource._is_image_bytes(b"")
+    assert not BiliBookSource._is_image_bytes(b"<html>404</html>")

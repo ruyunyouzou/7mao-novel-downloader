@@ -255,4 +255,7 @@ def extract_text(html: str, clean_ads: bool = True,
                 if s:
                     flat.append(s)
         lines = strip_credit_block(flat)
-    return "\n\n".join(lines)
+    # 段落之间用单换行：与其他三源正文结构一致。EPUB 渲染时 \n→<br/>，
+    # 双换行会多出一个空行、让段间距翻倍（用户反馈每本书都偏大）。
+    # strip_credit 已把每个段落块打平成单行，单行 join 不会丢失任何正文。
+    return "\n".join(lines)
