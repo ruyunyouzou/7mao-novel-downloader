@@ -504,7 +504,7 @@ def test_plugin_rage_short_range_uses_rage_floor(monkeypatch):
 
 
 def test_429_progressive_recovery(monkeypatch):
-    """撞 429 回退后，连续成功会小步渐进恢复，但不越过惩罚地板。"""
+    """撞 429 回退后，连续成功会小步渐进恢复，最终爬回该档满速。"""
     from gui.bili_core import speedup as S
     c = S.BiliSpeedController()
     c.set_mode(S.MODE_RAGE, immediate=True)
@@ -513,14 +513,43 @@ def test_429_progressive_recovery(monkeypatch):
     c._cooldown_until = 0.0  # 模拟冷却已结束
     N = S.BiliSpeedController.RECOVER_AFTER
     prev = c.gap
-    for _ in range(6):
+    for _ in range(20):
         for _ in range(N):
             c.note_success()
-        assert c.gap <= prev, "渐进恢复只能降档，不得反而变慢"
+        assert c.gap <= prev + 1e-9, "渐进恢复只能降档，不得反而变慢"
         prev = c.gap
-    # 惩罚地板：rage 下限 0.5 × (penalty+1=2) = 1.0，不会回到触发 429 的过激值
-    assert c.gap >= S.RAGE_GAP * (c._penalty + 1) - 1e-6
+    # 取消惩罚地板后应能一路爬回狂暴满速 0.5s，不再被永久锁在半速
+    assert c.gap == S.RAGE_GAP
     assert c.gap >= S.RAGE_GAP
+
+
+def test_429_no_permanent_penalty_floor(monkeypatch):
+    """反复撞 429 后仍能恢复满速——撞1次/3次都不该留下永久惩罚地板。"""
+    from gui.bili_core import speedup as S
+    for hits in (1, 3):
+        c = S.BiliSpeedController()
+        c.set_mode(S.MODE_RAGE, immediate=True)
+        for _ in range(hits):
+            c.on_429()
+        assert c.gap == S.DEFAULT_GAP, "每次撞 429 都要立即回退原速"
+        c._cooldown_until = 0.0
+        for _ in range(20 * S.BiliSpeedController.RECOVER_AFTER):
+            c.note_success()
+        assert c.gap == S.RAGE_GAP, f"撞 {hits} 次 429 后应仍能回到满速 0.5s"
+
+
+def test_429_recovery_never_goes_below_floor():
+    """渐进恢复不会降得比该档满速下限更低（狂暴≥0.5 / 提速≥1.5）。"""
+    from gui.bili_core import speedup as S
+    for mode, floor in ((S.MODE_RAGE, S.RAGE_GAP), (S.MODE_SAFE, S.SAFE_GAP)):
+        c = S.BiliSpeedController()
+        c.set_mode(mode, immediate=True)
+        c.on_429()
+        c._cooldown_until = 0.0
+        for _ in range(50 * S.BiliSpeedController.RECOVER_AFTER):
+            c.note_success()
+        assert c.gap == floor, f"{mode} 档应爬回并稳定在满速 {floor}s"
+        assert c.gap >= floor
 
 
 def test_note_success_during_cooldown_noop():

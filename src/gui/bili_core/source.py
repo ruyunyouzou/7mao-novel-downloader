@@ -435,6 +435,75 @@ class BiliBookSource(BookSource):
                 or str(chapter.get("index", "")))
 
     @staticmethod
+    def _has_site_error(html: str) -> bool:
+        """站点偶发返回「內容加載失敗！請刷新或更換瀏覽器」坏响应。"""
+        return bool(re.search(r"加載失敗|加载失败|加載失败|加载失敗", html or ""))
+
+    @staticmethod
+    def _is_illustration_chapter(html: str) -> bool:
+        """站点 HTML 自带 chaptername，插图章含「插图/插画」字样。
+
+        这是「这章必须有图」的可靠信号：概率坏响应可能不带错误提示文字、只是
+        悄悄把插图吞掉，此时靠有无错误提示判断会漏掉；但 chaptername 是服务端
+        章节元数据，不受正文加载失败影响，可据此强制校验插图数量。
+        """
+        m = re.search(r"chaptername\s*:\s*['\"]([^'\"]*)['\"]", html or "")
+        return bool(m and re.search(r"插图|插画|插圖", m.group(1)))
+
+    @staticmethod
+    def _count_illustrations(html: str) -> int:
+        """数页面正文里的真插图数（data-src 指向图片站，排除占位图）。"""
+        if not html:
+            return 0
+        # 懒加载真图：data-src="https://imgN.readpai.com/...jpg"；
+        # 也有少见的直接 src 指向图片站（如正文插图）。
+        urls = re.findall(r'(?:data-src|src)\s*=\s*["\']([^"\']+)["\']', html)
+        return sum(1 for u in urls if re.search(r"readpai\.com/.+\.(?:jpg|jpeg|png|webp)", u, re.I))
+
+    def _page_is_healthy(self, html: str) -> bool:
+        """页面健康判据：无错误提示；且若为插图章则必须真的有图。"""
+        if self._has_site_error(html):
+            return False
+        if self._is_illustration_chapter(html) and self._count_illustrations(html) == 0:
+            return False  # 插图章却一张图都没拿到 → 概率坏响应，继续重试
+        return True
+
+    def _get_page_html(self, session: requests.Session, url: str,
+                       max_retries: int = 8) -> str:
+        """抓章节页 HTML；遇概率坏响应时强力重试，直到拿到健康页面。
+
+        站点偶发「正文被截断 + 提示」或「悄悄吞掉插图」（插图页变空图页）两种
+        坏响应。健康判据见 _page_is_healthy。重试做递增间隔 + 换干净会话 +
+        加破缓存参数（防止 CDN 缓存了坏响应），并在多次采样里保留插图最多的
+        那份，概率失败下取最优。正常页面零额外开销；全部重试失败也不阻断出书。
+        """
+        html = self._get(session, url).content.decode("utf-8", errors="replace")
+        if self._page_is_healthy(html):
+            return html
+        best = html
+        best_imgs = self._count_illustrations(html)
+        delays = (1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0)
+        for i, delay in enumerate(delays[:max_retries]):
+            time.sleep(delay)
+            try:
+                fresh = self._session()  # 干净会话，避开坏响应时固化的风控状态
+                # 破缓存参数：CDN 可能缓存了坏响应，换 URL 强制回源
+                sep = "&" if "?" in url else "?"
+                retry_url = f"{url}{sep}_r={int(time.time() * 1000) % 100000000}{i}"
+                retry_html = self._get(fresh, retry_url).content.decode(
+                    "utf-8", errors="replace")
+                if self._page_is_healthy(retry_html):
+                    return retry_html
+                # 不健康时保留插图最多的一份，避免越重试图越少
+                n = self._count_illustrations(retry_html)
+                if n > best_imgs:
+                    best, best_imgs = retry_html, n
+                html = retry_html
+            except Exception:  # noqa: BLE001 - 单次重试失败继续
+                continue
+        return best
+
+    @staticmethod
     def _restore_page(html: str, params, browser) -> str:
         """还原单页正文：纯算法优先，浏览器仅在算法失败时兜底。
 
@@ -472,12 +541,14 @@ class BiliBookSource(BookSource):
         chapter_id = cid.group(2) if cid else self.normalize_id(url)
 
         html_parts: List[str] = []
+        page_htmls: List[str] = []
         next_url: Optional[str] = url
         page_count = 0
         last_html = ""
         while next_url and page_count < 30:
-            resp = self._get(session, next_url)
-            html = resp.content.decode("utf-8", errors="replace")
+            # 站点偶发坏响应会连插图一起吞掉；强力重试到拿到有图的正常页面
+            html = self._get_page_html(session, next_url)
+            page_htmls.append(html)
             last_html = html
             params = self._params_for(session, int(chapter_id) if chapter_id.isdigit() else 0, html)
             clean = self._restore_page(html, params, self._browser)
@@ -494,15 +565,25 @@ class BiliBookSource(BookSource):
             if lines:
                 lines[-1] = fontmap.map_text(lines[-1])
                 text = "\n\n".join(lines)
-        # 插图标记：让 build_txt 的 get_image 钩子下载并内嵌
+        # 插图标记：让 build_txt 的 get_image 钩子下载并内嵌。
+        # 从所有分页 HTML 收集（原来只看最后一页，分页章节的前几页图会全部丢失）。
         from bs4 import BeautifulSoup
-        soup = BeautifulSoup(last_html, "html.parser")
-        content = soup.select_one("#acontent") or soup.select_one(".bcontent")
-        if content:
+        seen_imgs: set = set()
+        for page_html in page_htmls:
+            soup = BeautifulSoup(page_html, "html.parser")
+            content = soup.select_one("#acontent") or soup.select_one(".bcontent")
+            if content is None:
+                continue
             for img in content.find_all("img"):
+                # 优先 data-src（站点懒加载真图）；src 常是 sloading.svg 占位图
                 img_url = self._fix_img(img.get("data-src") or img.get("src"))
-                if img_url:
-                    text += "\n" + _IMG_MARK.format(img_url)
+                if not img_url or img_url in seen_imgs:
+                    continue
+                if re.search(r"(?:sloading|loading|placeholder|blank)\.(?:svg|gif|png)$",
+                             img_url, re.I):
+                    continue
+                seen_imgs.add(img_url)
+                text += "\n" + _IMG_MARK.format(img_url)
         if text:
             with self._lock:
                 self._text_cache[cache_key] = text
@@ -637,6 +718,8 @@ class BiliBookSource(BookSource):
         - 失败的 URL **不写缓存**，渲染阶段 get_image() 查不到会回退到原网络
           下载路径（带 _get 重试），因此预取失败绝不会比现状更差，更不会让
           整本书失败（哔哩本就非「图书绑定」严格模式，缺图不阻断出书）；
+        - 首轮并发后仍有缺图时，串行补抓一轮（多 header 组合 + 递增间隔），
+          尽量保证插图页每张图都到位；补抓仍失败也不阻断出书。
         - 整个过程吞异常，任何意外都不影响正文预取与出书。
         """
         try:
@@ -647,15 +730,7 @@ class BiliBookSource(BookSource):
             from concurrent.futures import ThreadPoolExecutor
 
             def fetch(url: str) -> None:
-                try:
-                    session = self._session()
-                    resp = session.get(url, timeout=20)
-                    raw = resp.content or b""
-                    if self._is_image_bytes(raw):
-                        with self._lock:
-                            self._image_cache[url] = raw
-                except Exception:  # noqa: BLE001 - 单张失败不拖垮整本
-                    pass
+                self._fetch_one_image(url, attempts=3, delays=(0.5, 1.0))
 
             workers = min(3, max(1, len(urls)))
             pool = ThreadPoolExecutor(max_workers=workers)
@@ -668,8 +743,50 @@ class BiliBookSource(BookSource):
                         pass
             finally:
                 pool.shutdown(wait=True)
+            # 第二道保险：串行补抓首轮漏掉的图，避免任何插图页缺图
+            missing = [u for u in urls if not self._image_cache.get(u)]
+            for url in missing:
+                try:
+                    self._fetch_one_image(url, attempts=4, delays=(1.0, 2.0, 3.0))
+                except Exception:  # noqa: BLE001
+                    pass
         except Exception:  # noqa: BLE001 - 图片预取失败绝不影响出书
             pass
+
+    def _fetch_one_image(self, url: str, attempts: int,
+                         delays: tuple) -> None:
+        """单张插图下载：轮换 Referer/UA 组合重试，命中真实图片即写缓存。
+
+        图片站的防盗链/限流是插图缺失的另一大来源。这里在每次失败后切换策略：
+        带 Referer → 去掉 Referer → 桌面 UA → 图片域名自身 Referer，配合递增
+        间隔，显著提高出图率。全部失败时静默返回（get_image 渲染阶段仍会兜底）。
+        """
+        strategies = (
+            {"Referer": self.base_url + "/"},
+            {"Referer": None},  # None → 显式删除，真正去掉 Referer
+            {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            "Chrome/124.0.0.0 Safari/537.36")},
+            {"Referer": url.rsplit("/", 1)[0] + "/"},
+        )
+        for attempt in range(attempts):
+            try:
+                session = self._session()
+                for key, value in strategies[attempt % len(strategies)].items():
+                    if value is None:
+                        session.headers.pop(key, None)
+                    else:
+                        session.headers[key] = value
+                resp = session.get(url, timeout=25)
+                raw = resp.content or b""
+                if self._is_image_bytes(raw):
+                    with self._lock:
+                        self._image_cache[url] = raw
+                    return
+            except Exception:  # noqa: BLE001 - 单张失败不拖垮整本
+                pass
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
 
     def get_image(self, url: str) -> bytes:
         """供 build_txt 的 _ImageWriter 调用，下载插图字节。
@@ -682,17 +799,10 @@ class BiliBookSource(BookSource):
         with self._lock:
             if url in self._image_cache:
                 return self._image_cache[url]
-        try:
-            session = self._session()
-            resp = self._get(session, url, image=True)
-            data = resp.content
-            if not self._is_image_bytes(data):
-                data = b""
-        except Exception:  # noqa: BLE001
-            data = b""
+        # 预取未命中（如追更单章重建）：多策略重试，尽量不让插图页缺图
+        self._fetch_one_image(url, attempts=4, delays=(1.0, 2.0, 3.0))
         with self._lock:
-            self._image_cache[url] = data
-        return data
+            return self._image_cache.get(url, b"")
 
     def cover_bytes(self, book_id: str, session) -> bytes:
         try:

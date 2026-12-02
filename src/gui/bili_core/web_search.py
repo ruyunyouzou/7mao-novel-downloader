@@ -156,6 +156,18 @@ def is_search_page(url: str) -> bool:
     return "/search.html" in str(url or "")
 
 
+def throttle_wait_ms(elapsed: float, min_gap: float = 5.5) -> int:
+    """距上次搜索还需等待多少毫秒（站点要求两次搜索间隔≥5秒）。
+
+    ``elapsed`` 为距上次实际发请求的秒数；返回需要补足的等待毫秒数，0 表示
+    可立即发起。GUI 侧据此用定时器延迟启动，避免切换搜书/搜作者时撞限流页。
+    """
+    try:
+        return int(max(0.0, float(min_gap) - float(elapsed)) * 1000)
+    except (TypeError, ValueError):
+        return 0
+
+
 def is_verification_fresh(verified_at, now: float, ttl: float = 30 * 60) -> bool:
     """验证态是否仍在有效期内（默认 30 分钟）。"""
     try:

@@ -44,6 +44,17 @@ _CREDIT_MARK_RE = re.compile(
     r"SOSG论坛|轻之国度|light[- ]?novel\.us|www\.sosg\.net")
 _CREDIT_RULE_RE = re.compile(r"^\s*[─—－\-_＝=]{6,}\s*$")
 
+# 站点偶发把这段提示拼在正文段落末尾（不是正文内容），会连带插图一起缺失。
+# 括号包裹 + 「加載失敗/加载失败」即可识别，不影响任何正常小说正文。
+_SITE_ERROR_RE = re.compile(
+    r"[（(][^）)]{0,6}(?:加載失敗|加载失败|加載失败|加载失敗)[^）)]{0,30}[）)]"
+)
+
+
+def strip_site_error(text: str) -> str:
+    """删除站点「內容加載失敗！請刷新或更換瀏覽器」错误提示。"""
+    return _SITE_ERROR_RE.sub("", text or "")
+
 
 def _text_with_breaks(node: Tag) -> str:
     """提取节点文本，把 <br> 转成换行（保留段落内声明的逐行结构）。"""
@@ -240,6 +251,7 @@ def extract_text(html: str, clean_ads: bool = True,
     if not lines:
         # 兜底：直接取整块文本
         text = _WS_RE.sub(" ", content.get_text(" ", strip=True)).strip()
+        text = strip_site_error(text)
         if strip_credit:
             text = "\n".join(strip_credit_block(text.split("\n")))
         return text
@@ -247,6 +259,9 @@ def extract_text(html: str, clean_ads: bool = True,
     # 把所有段落打平成单行，做全局连续声明块检测后删除，再按段落合并。
     # 站点的录入组声明既可能是独立 <p>（段落），也可能用 <br> 同段分隔，
     # 打平后统一识别；每个原始段落最终仍以一个「空行分隔的块」呈现。
+    # 站点错误提示先清洗，再进行录入组声明块识别，避免干扰检测
+    lines = [strip_site_error(line).strip() for line in lines]
+    lines = [line for line in lines if line]
     if strip_credit:
         flat: List[str] = []
         for block in lines:

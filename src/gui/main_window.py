@@ -111,6 +111,11 @@ class MainWindow(QMainWindow):
         self._recommend_index = -1      # 推荐关键词轮询游标
         self._current_recommend_kw = ""  # 当前推荐关键词
         self._last_search_tag = ""       # 最近一次搜索来源：search / recommend
+        # 哔哩搜索节流：站点硬性要求两次搜索间隔≥5秒，切换搜书/搜作者或连续
+        # 搜索时会立即重搜，撞限流页（「两次搜索的间隔时间不得少于5秒」）导致
+        # 解析出空结果、误报「未识别到搜索结果」。记录上次实际发请求的时间，
+        # 不足间隔时用 QTimer 延迟启动（非阻塞），代次校验保证可取消。
+        self._bili_last_request_at = 0.0
 
         self.store = DataStore()
         # 选择对话框：注入 store 让「上次目录」跨重启持久化
@@ -2593,7 +2598,39 @@ class MainWindow(QMainWindow):
         self.log(f"正在搜索哔哩轻小说：{keyword} …"
                  + (f"（第 {getattr(self, '_search_page', 1)} 页）"
                     if getattr(self, "_search_page", 1) > 1 else ""))
-        worker.start()
+        # 站点要求两次搜索间隔≥5秒；不足间隔则延迟启动，避免撞限流页。
+        self._bili_start_throttled(worker, gen)
+
+    def _bili_start_throttled(self, worker, gen: int) -> None:
+        """按站点 5 秒间隔约束延迟启动哔哩搜索（非阻塞）。
+
+        - 距上次实际发请求不足 5.5 秒：用 QTimer 延迟补足，期间界面不冻结；
+        - 延迟期间若用户又发起新搜索（代次变化），旧 worker 直接丢弃，避免
+          多个隐藏浏览器同时发请求再撞限流；
+        - 真正 start 时才刷新 ``_bili_last_request_at``，保证节流基于实际请求。
+        """
+        import time
+        from .bili_core import throttle_wait_ms
+        min_gap = 5.5  # 站点硬性 5 秒，留 0.5 秒余量
+        elapsed = time.monotonic() - getattr(self, "_bili_last_request_at", 0.0)
+        wait_ms = throttle_wait_ms(elapsed, min_gap)
+        if wait_ms <= 0:
+            self._bili_last_request_at = time.monotonic()
+            worker.start()
+            return
+
+        def _delayed():
+            # 代次校验：延迟期间的新搜索会递增 _search_gen，旧请求作废
+            if gen != getattr(self, "_search_gen", 0):
+                try:
+                    worker.deleteLater()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            self._bili_last_request_at = time.monotonic()
+            worker.start()
+
+        QTimer.singleShot(wait_ms, _delayed)
 
     def do_search(self) -> None:
         keyword = self.search_edit.text().strip()

@@ -4,12 +4,15 @@
 设计约束
 --------
 - 单任务一个控制器实例，可在 GUI 主线程与下载线程之间安全共享；
-- 三态：off（原速 4.0s）/ safe（提速，下限 1.5s）/ rage（狂暴，下限 0.2s）；
+- 三态：off（原速 4.0s）/ safe（提速，下限 1.5s）/ rage（狂暴，下限 0.5s）；
 - 默认 off：限流器 gap 保持内核原值 4.0s，行为与未加本功能完全一致；
 - 下载前开启：下载线程内做一次**小批量**本机容忍度探测，按结果决定 gap，
-  safe 下限 1.5s（约 2.7 倍）、rage 下限 0.2s（响应主导），探测失败一律回退 4.0s；
-- 下载中开启：**不再探测**，safe 直接套 1.5s、rage 直接套 0.2s，下一章立即生效；
+  safe 下限 1.5s（约 2.7 倍）、rage 下限 0.5s（实测并发安全），探测失败一律回退 4.0s；
+- 下载中开启：**不再探测**，safe 直接套 1.5s、rage 直接套 0.5s，下一章立即生效；
 - 一旦命中 429：立刻回退 4.0s 并全局冷却，保证最终下载成功（狂暴模式同样适用）；
+- 撞 429 冷却结束后：连续成功会小步渐进恢复，最终爬回该档满速（狂暴 0.5s /
+  提速 1.5s），不再有「撞一次就永久锁半速」的惩罚地板；恢复是渐进试探，
+  不会瞬间冲回触发 429 的过激值，真又撞了会重新熔断回退。
 - 本模块不发起任何请求，探测函数由下载线程注入，不碰 GUI。
 """
 from __future__ import annotations
@@ -53,7 +56,10 @@ class BiliSpeedController:
     """
 
     #: 连续成功多少次后尝试渐进恢复提速（撞 429 回退后）
-    RECOVER_AFTER = 25
+    #: 每次成功降档系数见 note_success。4 次成功降一档 ×0.5：
+    #: 从 4.0s 回退值约 12 章即可爬回该档满速（狂暴 0.5s / 提速 1.5s），
+    #: 比原先 60 章快 5 倍，且回退仍到原速 4.0s + 15s 冷却，安全水位不变。
+    RECOVER_AFTER = 4
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -63,7 +69,6 @@ class BiliSpeedController:
         self._cooldown_until = 0.0
         self._probed = False
         self._success_streak = 0     # 连续成功计数（撞 429 清零）
-        self._penalty = 0           # 429 惩罚次数：抬高恢复地板，避免反复撞同一过激值
 
     # ------------------------------------------------------------- GUI 侧
 
@@ -104,9 +109,8 @@ class BiliSpeedController:
             changed = mode != self._mode
             self._mode = mode
             if changed:
-                # 切换档位：清零连续成功与惩罚，从该档重新起步
+                # 切换档位：清零连续成功计数，从该档重新起步
                 self._success_streak = 0
-                self._penalty = 0
             if mode == MODE_OFF:
                 self._gap = DEFAULT_GAP
             elif immediate:
@@ -151,7 +155,6 @@ class BiliSpeedController:
                 # 每次真正开始下载（含失败重试）都允许重新探测一次
                 self._probed = False
                 self._success_streak = 0
-                self._penalty = 0
             self._apply_gap_locked()
 
     def probe_and_enable(self, probe_fn: Callable[[], Optional[float]]) -> float:
@@ -186,14 +189,16 @@ class BiliSpeedController:
             self._gap = DEFAULT_GAP
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
             self._success_streak = 0
-            self._penalty += 1
             self._apply_gap_locked()
 
     def note_success(self) -> None:
         """一次请求成功：连续成功后小步渐进恢复（撞 429 后的自适应回升）。
 
-        每次 429 会把恢复地板抬高一级（惩罚），避免反复试探同一过激速度；
-        恢复永远只降到不低于该档地板，绝不回到触发 429 的值。
+        撞 429 会立即回退 4.0s 并冷却；冷却结束后连续成功会小步把 gap
+        往该档满速下调（狂暴 0.5s / 提速 1.5s），直到完全爬回满速。
+        恢复是渐进试探（乘 0.5，每 4 次成功降一档），约 12 章即从 4.0s
+        爬回满速；不瞬间冲回触发 429 的过激值，若又撞 429 则重新熔断
+        回退。没有永久惩罚地板，撞过一次不会一直半速。
         """
         with self._lock:
             if self._mode == MODE_OFF:
@@ -205,12 +210,9 @@ class BiliSpeedController:
                 return
             self._success_streak = 0
             floor = RAGE_GAP if self._mode == MODE_RAGE else SAFE_GAP
-            # 惩罚地板：撞 1 次→至少 1.0s，撞 2 次→至少 1.5s，逐级抬高
-            penalty_floor = min(DEFAULT_GAP, floor * (self._penalty + 1))
-            effective_floor = max(floor, penalty_floor)
-            if self._gap > effective_floor:
-                # 小步降档（乘 0.7），但不越过惩罚地板
-                self._gap = max(effective_floor, self._gap * 0.7)
+            if self._gap > floor:
+                # 降档（乘 0.5），约 12 章从 4.0s 爬回满速，不设惩罚地板
+                self._gap = max(floor, self._gap * 0.5)
                 self._apply_gap_locked()
 
     def wait_cooldown(self) -> None:

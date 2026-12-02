@@ -15,7 +15,7 @@ from PySide6.QtCore import Qt, Signal, QThread
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor, QFont
 from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
-    QListWidgetItem, QFrame,
+    QListWidgetItem, QFrame, QAbstractItemView,
 )
 
 from .style import BG_CARD, BORDER, TEXT, TEXT_DIM, ACCENT, ACCENT_DARK, WARN
@@ -302,19 +302,72 @@ class BookCard(QFrame):
 
 
 class BookCardList(QListWidget):
-    """卡片式书籍列表。"""
+    """卡片式书籍列表。
+
+    滚动手感对齐业界标准（Flutter / macOS 列表）：
+    - 按像素滚动（ScrollPerPixel），配合全局平滑滚动过滤器做缓动，滚轮不再
+      一格蹦一整张卡片；
+    - 细圆角滚动条 + 悬停加深，明暗主题自适应；
+    - 统一对象名，样式只作用于搜索结果列表，不污染其他 QListWidget。
+    """
 
     book_selected = Signal(dict)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+        self.setObjectName("bookCardList")
         self.setSelectionMode(QListWidget.SingleSelection)
-        self.setStyleSheet("""
-            QListWidget { background: transparent; border: none; }
-            QListWidget::item { border: none; padding: 2px; }
-            QListWidget::item:selected { background: transparent; }
-        """)
+        # 关键：按像素滚动。QListWidget 默认按「项」滚动，卡片很高时滚轮一格
+        # 跳一整张、非常生硬；改成像素后全局缓动动画才能逐帧平滑推进。
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMouseTracking(True)
+        self._dark_theme = True
+        self._apply_scrollbar_style()
+        self.setStyleSheet(self._base_style() + self._scrollbar_css())
         self.itemClicked.connect(self._on_item_clicked)
+
+    # ---- 滚动条样式（明暗主题自适应，业界细条风格） ----
+    def _base_style(self) -> str:
+        return """
+            QListWidget#bookCardList { background: transparent; border: none; }
+            QListWidget#bookCardList::item { border: none; padding: 2px; }
+            QListWidget#bookCardList::item:selected { background: transparent; }
+        """
+
+    def _apply_scrollbar_style(self) -> None:
+        handle = "#4a4a4a" if self._dark_theme else "#c8c8c8"
+        hover = "#6a6a6a" if self._dark_theme else "#a9a9a9"
+        self._scrollbar_css_text = f"""
+            QListWidget#bookCardList QScrollBar:vertical {{
+                background: transparent; width: 8px; margin: 2px 0px 2px 0px;
+                border: none;
+            }}
+            QListWidget#bookCardList QScrollBar::handle:vertical {{
+                background: {handle}; border-radius: 4px; min-height: 36px;
+                margin: 0px 2px;
+            }}
+            QListWidget#bookCardList QScrollBar::handle:vertical:hover {{
+                background: {hover};
+            }}
+            QListWidget#bookCardList QScrollBar::add-line:vertical,
+            QListWidget#bookCardList QScrollBar::sub-line:vertical {{
+                height: 0px; width: 0px; border: none; background: transparent;
+            }}
+            QListWidget#bookCardList QScrollBar::add-page:vertical,
+            QListWidget#bookCardList QScrollBar::sub-page:vertical {{
+                background: transparent;
+            }}
+        """
+
+    def _scrollbar_css(self) -> str:
+        return getattr(self, "_scrollbar_css_text", "")
+
+    def _refresh_style(self) -> None:
+        """重刷列表样式（主题切换后调用），保留卡片本身的内联样式。"""
+        self.setStyleSheet(self._base_style() + self._scrollbar_css())
 
     def set_books(self, books: List[Dict[str, Any]]) -> None:
         # 先释放旧卡片的封面线程，再清空列表
@@ -332,6 +385,9 @@ class BookCardList(QListWidget):
             self.setItemWidget(item, card)
 
     def refresh_theme(self, dark: bool) -> None:
+        self._dark_theme = bool(dark)
+        self._apply_scrollbar_style()
+        self._refresh_style()
         for i in range(self.count()):
             card = self.itemWidget(self.item(i))
             if isinstance(card, BookCard):

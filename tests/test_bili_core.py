@@ -568,6 +568,24 @@ def test_web_author_parse_strips_svg_prefix():
     assert "作者" not in results[0]["author"]
 
 
+def test_web_throttle_wait_ms():
+    """站点要求两次搜索间隔≥5秒：节流等待毫秒数计算（GUI 据此延迟启动）。"""
+    from gui.bili_core import throttle_wait_ms
+
+    # 距上次不足 5.5 秒：补足差额（默认 min_gap=5.5）
+    assert throttle_wait_ms(0.0) == 5500
+    assert throttle_wait_ms(2.0) == 3500
+    assert 0 < throttle_wait_ms(5.0) <= 500
+    # 已超过间隔：立即发起
+    assert throttle_wait_ms(5.5) == 0
+    assert throttle_wait_ms(10.0) == 0
+    # 自定义间隔
+    assert throttle_wait_ms(1.0, 5.0) == 4000
+    # 异常输入安全兜底
+    assert throttle_wait_ms(None) == 0
+    assert throttle_wait_ms("bad") == 0
+
+
 def test_web_page_number_from_url():
     from gui.bili_core import page_number_from_url
 
@@ -658,6 +676,9 @@ def test_prefetch_images_caches_real_images_only(monkeypatch):
 
     def fake_session():
         class _S:
+            def __init__(self):
+                self.headers = {"User-Agent": "base", "Referer": "https://www.bilinovel.net/"}
+
             def get(self, url, timeout=None):
                 if url == good:
                     return _Resp(b"\xff\xd8\xffREALJPEG")
@@ -697,3 +718,349 @@ def test_is_image_bytes():
     assert BiliBookSource._is_image_bytes(b"RIFF____WEBP")
     assert not BiliBookSource._is_image_bytes(b"")
     assert not BiliBookSource._is_image_bytes(b"<html>404</html>")
+
+
+# ---------------------------------------------------------------- 站点错误提示 / 插图保真
+
+def test_strip_site_error_removes_hint_keeps_text():
+    """清洗站点「內容加載失敗」提示，不误伤正常正文。"""
+    from gui.bili_core.restore import strip_site_error
+
+    trad = "謝謝。不過母親大人，還不……（內容加載失敗！請刷新或更換瀏覽器）"
+    simp = "谢谢……（内容加载失败！请刷新或更换浏览器）"
+    assert strip_site_error(trad) == "謝謝。不過母親大人，還不……"
+    assert strip_site_error(simp) == "谢谢……"
+    # 正常正文里不带括号提示 → 原样保留
+    assert strip_site_error("他說：（內容加載失敗！請刷新或更換瀏覽器）是站台的提示") == "他說：是站台的提示"
+
+
+def test_extract_text_strips_site_error():
+    """正文提取阶段就去掉站点提示，EPUB/TXT 不再出现这行字。"""
+    html = ('<div id="acontent"><p>第一段正常正文。</p>'
+            '<p>结尾。（內容加載失敗！請刷新或更換瀏覽器）</p></div>')
+    text = extract_text(html)
+    assert "加載失敗" not in text
+    assert "第一段正常正文。" in text
+    assert "结尾。" in text
+
+
+def test_has_site_error_detects_variants():
+    assert BiliBookSource._has_site_error("（內容加載失敗！請刷新或更換瀏覽器）")
+    assert BiliBookSource._has_site_error("（内容加载失败！请刷新或更换浏览器）")
+    assert not BiliBookSource._has_site_error("<p>正文正常</p>")
+
+
+def test_chapter_text_retries_bad_response(monkeypatch):
+    """站点坏响应（提示+插图缺失）时重试，拿到正常页面并保留插图。"""
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    bad = ('<div id="acontent"><p>正文（內容加載失敗！請刷新或更換瀏覽器）</p></div>'
+           '<script>var ReadParams={url_previous:"",url_next:""}</script>')
+    good = ('<div id="acontent"><img src="/images/sloading.svg" '
+            'data-src="https://img.example/pic.jpg" class="imagecontent lazyload"/>'
+            '<p>正文正常</p></div>'
+            '<script>var ReadParams={url_previous:"",url_next:""}</script>')
+    calls = []
+
+    def fake_get(session, url, **kwargs):
+        calls.append(url)
+
+        class _R:
+            content = (bad if len(calls) == 1 else good).encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    monkeypatch.setattr(src, "_params_for", lambda *a, **k: None)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    text = src.chapter_text(None, {"url": "https://x.test/1.html"}, None, None)
+    assert "加載失敗" not in text
+    assert "正文正常" in text
+    assert "[[WENKU8IMG:https://img.example/pic.jpg]]" in text
+    assert len(calls) == 2  # 坏响应 1 次 + 重试 1 次
+
+
+def test_get_page_html_retries_until_clean(monkeypatch):
+    """坏响应必须强力重试到拿到正常页面（插图不因偶发坏响应丢失）。"""
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    bad = '<div id="acontent"><p>正文（內容加載失敗！請刷新或更換瀏覽器）</p></div>'
+    good = '<div id="acontent"><img data-src="https://img.example/p.jpg"/></div>'
+    responses = [bad, bad, bad, good]  # 连续 3 次坏响应
+    calls = []
+
+    def fake_get(session, url, **kwargs):
+        calls.append(url)
+        idx = min(len(calls) - 1, len(responses) - 1)
+
+        class _R:
+            content = responses[idx].encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    html = src._get_page_html(None, "https://x.test/1.html")
+    assert "加載失敗" not in html
+    assert len(calls) == 4  # 3 次坏 + 1 次正常才停
+
+
+def test_get_page_html_stops_after_max_retries(monkeypatch):
+    """持续坏响应时重试有上限，不无限循环、不阻断出书（提示由清洗层去掉）。"""
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    bad = '<div id="acontent"><p>正文（內容加載失敗！請刷新或更換瀏覽器）</p></div>'
+    calls = []
+
+    def fake_get(session, url, **kwargs):
+        calls.append(url)
+
+        class _R:
+            content = bad.encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    html = src._get_page_html(None, "https://x.test/1.html", max_retries=5)
+    assert len(calls) == 6  # 首次 + 5 次重试
+    # 坏响应里的提示由 extract_text 清洗，不会进正文
+    assert "加載失敗" not in extract_text(html)
+
+
+def test_illustration_chapter_empty_page_triggers_retry(monkeypatch):
+    """概率坏响应：插图章无错误提示但 0 图时，必须重试到拿到图。
+
+    这是最隐蔽的一种概率失败——不带错误文字，靠旧判据会直接放过空图页。
+    """
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    # 插图章但 0 图：模拟「悄悄吞掉插图」的坏响应
+    empty_illus = (
+        "<script>var ReadParams={chaptername:'第一卷 插图'}</script>"
+        '<div id="acontent"><p>插图（本该有图却空了）</p></div>'
+    )
+    good_illus = (
+        "<script>var ReadParams={chaptername:'第一卷 插图'}</script>"
+        '<div id="acontent">'
+        '<img data-src="https://img3.readpai.com/4/4894/299589/299382.jpg"/>'
+        '<img data-src="https://img3.readpai.com/4/4894/299589/299384.jpg"/>'
+        '</div>'
+    )
+    responses = [empty_illus, empty_illus, good_illus]
+    calls = []
+
+    def fake_get(session, url, **kwargs):
+        calls.append(url)
+        class _R:
+            content = responses[min(len(calls) - 1, len(responses) - 1)].encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    html = src._get_page_html(None, "https://x.test/novel/1/1.html")
+    assert src._count_illustrations(html) == 2
+    assert len(calls) == 3  # 2 次空图 + 1 次有图才停
+    # 重试确实带了破缓存参数
+    assert any("_r=" in u for u in calls[1:])
+
+
+def test_illustration_detection_and_counting():
+    """插图章识别 + 图数统计（站点 chaptername 信号）。"""
+    illus = "<script>var ReadParams={chaptername:'第一卷 人类的姿态 插图'}</script>"
+    text = "<script>var ReadParams={chaptername:'序章 罪人因罪孽之重而哭喊'}</script>"
+    assert BiliBookSource._is_illustration_chapter(illus)
+    assert not BiliBookSource._is_illustration_chapter(text)
+    page = ('<img src="/images/sloading.svg"/>'
+            '<img data-src="https://img3.readpai.com/4/1/2/3.jpg"/>'
+            '<img src="https://img3.readpai.com/4/1/2/4.png"/>')
+    assert BiliBookSource._count_illustrations(page) == 2  # 占位图不算
+
+
+def test_page_is_healthy_requires_images_for_illustration_chapter():
+    """健康判据：普通章无图健康；插图章无图不健康；有错误提示一律不健康。"""
+    src = BiliBookSource(use_browser_fallback=False)
+    plain = "<script>chaptername:'序章'</script><div>正文</div>"
+    illus_empty = "<script>chaptername:'插图'</script><div>无图</div>"
+    illus_ok = ("<script>chaptername:'插图'</script>"
+                '<img data-src="https://img3.readpai.com/a.jpg"/>')
+    err = ("<script>chaptername:'插图'</script>"
+           '<img data-src="https://img3.readpai.com/a.jpg"/>'
+           "（內容加載失敗！請刷新或更換瀏覽器）")
+    assert src._page_is_healthy(plain)
+    assert not src._page_is_healthy(illus_empty)
+    assert src._page_is_healthy(illus_ok)
+    assert not src._page_is_healthy(err)  # 即使有图，带错误提示也不健康
+
+
+def test_fetch_one_image_rotates_strategies_until_success(monkeypatch):
+    """图片下载失败后轮换 Referer/UA 策略，直到成功才写缓存。"""
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    url = "https://img.example/hard.jpg"
+    headers_seen = []
+    attempts = []
+
+    # 模拟真实 _session()：默认带 Referer，策略轮换时会被覆盖/删除
+    def make_session():
+        class _S:
+            def __init__(self):
+                self.headers = {"User-Agent": "base", "Referer": "https://www.bilinovel.net/"}
+        return _S()
+
+    sessions = []
+
+    def session_factory():
+        s = make_session()
+        sessions.append(s)
+        return s
+
+    def fake_get(u, timeout=None):
+        attempts.append(1)
+
+        class _R:
+            content = (b"<html>403</html>" if len(attempts) < 3 else b"\xff\xd8\xffJPEG")
+        return _R()
+
+    monkeypatch.setattr(src, "_session", session_factory)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    # 让每个 session 的 get 记录当前 headers
+    def attach(s):
+        s.get = lambda u, timeout=None: (
+            headers_seen.append(dict(s.headers)) or fake_get(u, timeout=timeout))
+        return s
+
+    monkeypatch.setattr(src, "_session", lambda: attach(session_factory()))
+
+    src._fetch_one_image(url, attempts=4, delays=(0.1, 0.1, 0.1))
+    assert src._image_cache.get(url) == b"\xff\xd8\xffJPEG"
+    assert len(attempts) == 3
+    # 策略轮换：第 2 次请求（无 Referer 策略）确实去掉了 Referer
+    assert "Referer" not in headers_seen[1]
+
+
+def test_prefetch_rescues_failed_images(monkeypatch):
+    """首轮并发失败的图，串行补抓一轮后成功入库（插图页不缺图）。"""
+    import time as _time
+
+    src = BiliBookSource(use_browser_fallback=False)
+    url = "https://img.example/rescue.jpg"
+    texts = [f"正文[[WENKU8IMG:{url}]]完"]
+    calls = []
+
+    class _S:
+        headers = {}
+
+        def get(self, u, timeout=None):
+            calls.append(1)
+            # 前 3 次（首轮并发失败）给错误页，第 4 次起（补抓）给真图
+            if len(calls) <= 3:
+                return type("R", (), {"content": b"<html>error</html>"})()
+            return type("R", (), {"content": b"\x89PNGrescued"})()
+
+    monkeypatch.setattr(src, "_session", lambda: _S())
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+
+    src._prefetch_images(texts)
+    assert src._image_cache.get(url) == b"\x89PNGrescued"
+
+
+def test_chapter_text_collects_images_from_all_pages(monkeypatch):
+    """分页章节：每一页的插图都要收集，不只最后一页。"""
+    src = BiliBookSource(use_browser_fallback=False)
+    page1 = ('<div id="acontent"><img data-src="https://img.example/p1.jpg" '
+             'class="imagecontent"/></div>'
+             '<script>var ReadParams={url_previous:"",url_next:"/novel/1/2_2.html"}</script>')
+    page2 = ('<div id="acontent"><img data-src="https://img.example/p2.jpg" '
+             'class="imagecontent"/></div>'
+             '<script>var ReadParams={url_previous:"",url_next:""}</script>')
+
+    def fake_get(session, url, **kwargs):
+        class _R:
+            content = page1.encode() if "_2.html" not in url else page2.encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    monkeypatch.setattr(src, "_params_for", lambda *a, **k: None)
+
+    text = src.chapter_text(None, {"url": "https://x.test/novel/1/2.html"}, None, None)
+    assert "[[WENKU8IMG:https://img.example/p1.jpg]]" in text
+    assert "[[WENKU8IMG:https://img.example/p2.jpg]]" in text
+
+
+def test_probabilistic_bad_response_final_image_rate(monkeypatch):
+    """蒙特卡洛：站点概率坏响应下，重试策略的最终出图率必须 ≥ 99%。
+
+    概率失败无法靠单次请求验证（实测站点 15/15 正常，但用户截图证明它偶发
+    坏）。这里仿真「带错误提示」和「悄悄吞插图」两种坏响应，随机种子固定，
+    验证重试 + 健康判据在 p=0.4 的恶劣条件下仍能兜住绝大多数插图。
+    """
+    import random
+    import time as _time
+
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+    good = ("<script>chaptername:'插图'</script>"
+            '<img data-src="https://img3.readpai.com/a.jpg"/>')
+    bad_text = ("<script>chaptername:'插图'</script>"
+                '<img data-src="https://img3.readpai.com/a.jpg"/>'
+                "（內容加載失敗！請刷新或更換瀏覽器）")
+    bad_empty = "<script>chaptername:'插图'</script><div>无图</div>"
+
+    rng = random.Random(20251202)
+    p_bad = 0.4
+    trials = 500
+
+    def fake_get(session, url, **kwargs):
+        r = rng.random()
+        content = bad_text if r < p_bad * 0.5 else (bad_empty if r < p_bad else good)
+
+        class _R:
+            pass
+        obj = _R()
+        obj.content = content.encode()
+        return obj
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    ok = 0
+    for _ in range(trials):
+        html = src._get_page_html(None, "https://x.test/1.html")
+        if src._count_illustrations(html) > 0 and not src._has_site_error(html):
+            ok += 1
+    rate = ok / trials
+    assert rate >= 0.99, f"概率坏响应下出图率仅 {rate:.1%}，插图保障不足"
+
+
+def test_retry_url_has_cache_buster(monkeypatch):
+    """重试 URL 带破缓存参数，防止 CDN 缓存坏响应导致重试无效。"""
+    import time as _time
+
+    from gui.bili_core.source import BiliBookSource
+
+    src = BiliBookSource(use_browser_fallback=False)
+    monkeypatch.setattr(_time, "sleep", lambda *_: None)
+    bad = ("<script>chaptername:'插图'</script><div>无图</div>")
+    good = ("<script>chaptername:'插图'</script>"
+            '<img data-src="https://img3.readpai.com/a.jpg"/>')
+    urls = []
+
+    def fake_get(session, url, **kwargs):
+        urls.append(url)
+        class _R:
+            content = (bad if len(urls) == 1 else good).encode()
+        return _R()
+
+    monkeypatch.setattr(src, "_get", fake_get)
+    src._get_page_html(None, "https://x.test/novel/1/1.html?foo=bar")
+    assert len(urls) == 2
+    assert urls[0] == "https://x.test/novel/1/1.html?foo=bar"
+    assert "_r=" in urls[1] and "&" in urls[1]  # 已有 query 时用 & 追加

@@ -70,6 +70,7 @@ class _FakeSelf:
         self._verified = verified
         self._search_gen = 1
         self._search_page = 1
+        self._bili_last_request_at = 0.0  # 节流：上次实际发请求时间
         self.search_btn = _FakeBtn()
         self.refresh_btn = _FakeBtn()
         self.result_title = _FakeText()
@@ -89,6 +90,10 @@ class _FakeSelf:
     def _bili_search_hint(self, msg):
         self.hints.append(msg)
         self.result_hint.setText(msg)
+
+    def _bili_start_throttled(self, worker, gen):
+        # 走真实的节流方法（fake 已提供 _bili_last_request_at / _search_gen）
+        self._MainWindow._bili_start_throttled(self, worker, gen)
 
     def _on_search_done(self, results, gen):
         self.done = (results, gen)
@@ -190,6 +195,50 @@ def test_failed_path_has_no_messagebox(qapp, monkeypatch):
 
     holders["w"].failed.emit("搜索超时")
     assert any("搜索失败" in h for h in fake.hints)
+
+
+def test_bili_search_throttled_delay_and_cancel(qapp, monkeypatch):
+    """站点5秒间隔：不足间隔时延迟启动；延迟期间代次变化则取消旧请求。"""
+    import time
+    import gui.main_window as mw
+
+    fake = _FakeSelf(verified=True)
+    started = []
+
+    class W(_FakeWorker):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.cancelled = False
+
+        def start(self):
+            started.append("start")
+
+        def deleteLater(self):
+            self.cancelled = True
+
+    w = W()
+    # 距上次请求 0 秒 → 应走延迟分支
+    fake._bili_last_request_at = time.monotonic()
+    captured = {}
+    real_single_shot = mw.QTimer.singleShot
+
+    def fake_shot(ms, cb):
+        captured["ms"] = ms
+        captured["cb"] = cb
+
+    monkeypatch.setattr(mw.QTimer, "singleShot", fake_shot)
+    try:
+        mw.MainWindow._bili_start_throttled(fake, w, gen=7)
+        assert captured.get("ms", 0) > 5000, "不足5.5秒应延迟启动"
+        assert not started, "延迟期间不应立即启动"
+
+        # 代次变化 → 旧请求应被取消（deleteLater）
+        fake._search_gen = 8
+        captured["cb"]()
+        assert w.cancelled is True, "代次变化后旧 worker 应被丢弃"
+        assert not started, "被取消的请求不应启动"
+    finally:
+        monkeypatch.setattr(mw.QTimer, "singleShot", real_single_shot)
 
 
 def test_verify_dialog_has_timeout_and_retry(qapp):

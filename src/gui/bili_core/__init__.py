@@ -14,7 +14,7 @@ from .chapterlog import (
 )
 from .restore import (
     build_restore_indices, restore_content, restore_html,
-    extract_text, clean_ad_nodes,
+    extract_text, clean_ad_nodes, strip_site_error,
 )
 from .source import BiliBookSource, BiliError
 from .search import (
@@ -24,18 +24,18 @@ from .search import (
 from .web_search import (
     build_search_url, is_result_page, is_search_page, extract_results,
     next_page_url, page_number_from_url, is_verification_fresh,
-    is_detail_page_url, extract_detail_result,
+    is_detail_page_url, extract_detail_result, throttle_wait_ms,
 )
 
 __all__ = [
     "ChapterLogError", "ChapterLogTemplate", "ShuffleParams",
     "parse_template", "get_shuffle_params", "extract_chapter_id",
     "build_restore_indices", "restore_content", "restore_html",
-    "extract_text", "clean_ad_nodes",
+    "extract_text", "clean_ad_nodes", "strip_site_error",
     "BiliBookSource", "BiliError",
     "BiliSearchError", "BiliCaptchaError", "is_captcha_page",
     "parse_search_html", "search_bilinovel", "clean_cjk_spacing",
     "build_search_url", "is_result_page", "is_search_page", "extract_results",
     "next_page_url", "page_number_from_url", "is_verification_fresh",
-    "is_detail_page_url", "extract_detail_result",
+    "is_detail_page_url", "extract_detail_result", "throttle_wait_ms",
 ]
