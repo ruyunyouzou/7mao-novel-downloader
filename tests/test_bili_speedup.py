@@ -562,3 +562,76 @@ def test_note_success_during_cooldown_noop():
     for _ in range(S.BiliSpeedController.RECOVER_AFTER * 2):
         c.note_success()
     assert c.gap == S.DEFAULT_GAP
+
+
+def test_probe_ceiling_caps_recovery_no_oscillation(monkeypatch):
+    """修复「爬回满速→撞429→冷却→再爬」震荡：探测天花板封顶恢复。
+
+    模拟站点实测只撑得住 1.5s（探测值），撞 429 后恢复只到 1.5s 附近，
+    绝不硬冲回 0.5s 反复触发 429。
+    """
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE)
+    # 探测返回 1.5s（本机实测安全值）
+    got = c.probe_and_enable(lambda: 1.5)
+    assert got == 1.5
+    assert c._probe_ceiling == 1.5
+    c.on_429()  # 撞 429：1.5s 仍偏激进，天花板抬到 2.25s
+    assert c.gap == S.DEFAULT_GAP
+    assert c._probe_ceiling > 1.5
+    ceiling = c._probe_ceiling
+    c._cooldown_until = 0.0
+    for _ in range(50 * S.BiliSpeedController.RECOVER_AFTER):
+        c.note_success()
+    # 恢复到天花板为止，不硬冲 0.5s 满速
+    assert c.gap >= ceiling - 1e-9, "恢复不得超过安全天花板"
+    assert c.gap > S.RAGE_GAP, "探测过的环境不应冲回 0.5s 反复撞 429"
+
+
+def test_429_repeated_narrows_ceiling(monkeypatch):
+    """反复撞 429 时天花板逐级收紧，自动收敛到站点真实容忍度。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE)
+    c.probe_and_enable(lambda: 0.5)   # 探测乐观：0.5s
+    first = c._probe_ceiling
+    c.on_429()                         # 0.5 撞了 → 收紧
+    second = c._probe_ceiling
+    assert second > first, "撞 429 后天花板应放宽（gap 变大）"
+    c._cooldown_until = 0.0
+    c.on_429()                         # 再撞 → 继续收紧
+    assert c._probe_ceiling >= second
+
+
+def test_no_probe_keeps_legacy_full_recovery(monkeypatch):
+    """未探测（下载中即时开启）时保持旧契约：撞 429 后仍能爬回满速。"""
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE, immediate=True)
+    assert c._probe_ceiling is None
+    c.on_429()
+    c._cooldown_until = 0.0
+    for _ in range(20 * S.BiliSpeedController.RECOVER_AFTER):
+        c.note_success()
+    assert c.gap == S.RAGE_GAP, "未探测环境应保持爬回满速的旧行为"
+
+
+def test_probe_failure_does_not_pin_gap_at_default():
+    """实测回归：探测失败返回 4.0s 时，不能把 4.0 也当成恢复天花板。
+
+    10 轮真实基准里曾有 4 轮因此把整本书锁死在最慢档（476s、0 次 429）。
+    正确行为：起步仍用 4.0s 保证安全，但恢复目标应是温和的保守值。
+    """
+    from gui.bili_core import speedup as S
+    c = S.BiliSpeedController()
+    c.set_mode(S.MODE_RAGE)
+    assert c.probe_and_enable(lambda: None) == S.DEFAULT_GAP
+    assert c.gap == S.DEFAULT_GAP, "探测失败起步仍应是原速 4.0s"
+    assert c._probe_ceiling is not None
+    assert c._probe_ceiling < S.DEFAULT_GAP, "天花板不得锁死在 4.0s"
+    assert c._probe_ceiling >= S.SAFE_GAP, "天花板也不应激进到档位满速"
+    for _ in range(20 * S.BiliSpeedController.RECOVER_AFTER):
+        c.note_success()
+    assert c.gap < S.DEFAULT_GAP, "连续成功后必须能从 4.0s 爬下来"
+    assert c.gap >= c._probe_ceiling - 1e-9, "恢复不得越过天花板"

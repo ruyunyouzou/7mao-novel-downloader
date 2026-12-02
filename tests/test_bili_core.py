@@ -1064,3 +1064,61 @@ def test_retry_url_has_cache_buster(monkeypatch):
     assert len(urls) == 2
     assert urls[0] == "https://x.test/novel/1/1.html?foo=bar"
     assert "_r=" in urls[1] and "&" in urls[1]  # 已有 query 时用 & 追加
+
+
+def test_rate_limiter_slot_reservation_no_lock_sleep(monkeypatch):
+    """限流器预约式放行：锁内不 sleep，多个 wait 各自领互不重叠的时间槽。
+
+    这保证并发线程的网络 I/O 能流水线重叠，而不是被持锁 sleep 串行化。
+    """
+    import time as _time
+    from gui.bili_core.source import BiliRateLimiter
+
+    # 用可控假时钟，避免真实时间流逝干扰槽位计算
+    clock = [100.0]
+    sleeps = []
+    monkeypatch.setattr(_time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(_time, "sleep",
+                        lambda d: (sleeps.append(d), clock.__setitem__(0, clock[0] + d)))
+    lim = BiliRateLimiter(2, 1.0)  # gap = 0.5s
+    lim.wait()  # 第一个槽：立即（100.0）
+    lim.wait()  # 第二个槽：100.5
+    lim.wait()  # 第三个槽：101.0
+    # 后两次各睡 0.5s，且槽位互不重叠
+    assert len(sleeps) == 2, f"期望 2 次锁外 sleep，实际 {len(sleeps)}"
+    assert all(abs(d - 0.5) < 0.01 for d in sleeps), \
+        f"每次应睡一个 gap=0.5s，实际 {sleeps}"
+    assert abs(lim._next_slot - 101.5) < 0.01, "槽位应按 gap 连续预约"
+
+
+def test_worker_session_thread_local_and_ua_rotation(monkeypatch):
+    """并发预取：每个工作线程持有独立 Session 且错开 UA（番茄方案）。"""
+    import threading
+    from gui.bili_core import source as src
+
+    s = src.BiliBookSource(use_browser_fallback=False)
+    base = s._session()
+    seen = []
+    barrier = threading.Barrier(3)
+
+    def worker():
+        ws = s._worker_session(base)
+        seen.append(ws)
+        barrier.wait()   # 三线程同时存活，避免 ident 被快速回收复用
+
+    threads = [threading.Thread(target=worker) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    # 3 个线程拿到 3 个不同 Session 对象
+    assert len({id(ws) for ws in seen}) == 3, "每线程应有独立 Session"
+    # base 未被替换
+    assert base.headers.get("User-Agent") == src._UA
+
+
+def test_worker_session_none_passthrough():
+    """测试桩/无登录态：session=None 时原样返回，保持旧行为。"""
+    from gui.bili_core.source import BiliBookSource
+    s = BiliBookSource(use_browser_fallback=False)
+    assert s._worker_session(None) is None

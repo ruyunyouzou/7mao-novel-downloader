@@ -2575,6 +2575,13 @@ class MainWindow(QMainWindow):
         def _on_need_captcha():
             # 验证态在搜索途中失效：只提示，绝不弹验证框（用户要的文库8式独立入口）
             _cleanup()
+            # 清掉本地「已验证」时间戳，避免误判残留让后续搜索继续空跑 20 秒
+            # 才报过期；下次搜索会直接引导用户去点顶部「哔哩验证」。
+            try:
+                self.store.settings_set("bili_verified_at", 0)
+                self._refresh_bili_button()
+            except Exception:  # noqa: BLE001 - 状态清理失败不影响提示
+                pass
             if gen != getattr(self, "_search_gen", 0):
                 return
             self.search_btn.setEnabled(True)

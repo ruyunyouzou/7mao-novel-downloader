@@ -45,6 +45,19 @@ _SITE_ALT = _SITE_CANDIDATES[1]  # 兼容旧代码引用
 _CANDIDATE_HOSTS = frozenset(urlsplit(s).netloc for s in _SITE_CANDIDATES)
 _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+# 借鉴番茄内核的 UA 轮换：并发预取时每线程用不同 UA 错开，降低被识别为
+# 脚本的概率；同时每线程持有独立 Session 复用 TCP 连接（番茄 threading.local
+# 方案）。仅用于并发预取的工作线程，主流程仍用调用方传入的 session。
+_UA_POOL = (
+    _UA,
+    "Mozilla/5.0 (Linux; Android 11; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+)
+_WORKER_TLS = threading.local()
 
 _ID_RE = re.compile(r"(?:linovelib\.com|bilinovel\.(?:com|net))/(?:novel|download)/(\d+)")
 _CHAPTER_ID_IN_URL = re.compile(r"/novel/(\d+)/(\d+)\.html")
@@ -61,7 +74,10 @@ class BiliRateLimiter:
 
     def __init__(self, times: int = 15, per_seconds: float = 60.0) -> None:
         self.gap = per_seconds / max(1, times)
-        self._last = 0.0
+        # 下一个可用时间槽。预约式放行：每个 wait 领走一个互不重叠的槽位，
+        # 锁外 sleep 到自己的槽位时间，避免「持锁 sleep」把并发线程彻底串行化。
+        self._next_slot = 0.0
+        self._last = 0.0  # 兼容旧代码/测试读取
         self._lock = threading.Lock()
 
     def set_gap(self, gap: float) -> None:
@@ -70,13 +86,18 @@ class BiliRateLimiter:
             self.gap = max(0.0, float(gap))
 
     def wait(self) -> None:
+        # 借鉴文库8 _SiteGate / 番茄并发预取：请求速率仍由 gap 严格限制，
+        # 但各线程在「锁外」等到自己的槽位，网络 I/O 得以流水线重叠。
+        # 旧实现持锁 sleep，4 个并发线程实际退化成完全串行（每 gap 秒一个），
+        # 单请求 ~0.6s 时网络耗时无法重叠，这就是「狂暴也快不起来」的根因。
         with self._lock:
             now = time.monotonic()
-            if self._last:
-                remain = self.gap - (now - self._last)
-                if remain > 0:
-                    time.sleep(remain)
-            self._last = time.monotonic()
+            slot = self._next_slot if self._next_slot > now else now
+            self._next_slot = slot + self.gap
+            self._last = slot
+        delay = slot - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
 
 
 class BiliBookSource(BookSource):
@@ -125,6 +146,40 @@ class BiliBookSource(BookSource):
         })
         return s
 
+    def _worker_session(self, base: Optional[requests.Session]):
+        """并发预取工作线程的独立 Session（番茄 threading.local 方案）。
+
+        - 每个工作线程持有一个独立 Session，复用 TCP 连接、错开 UA，降低
+          风控率；不共享主线程 Session 的 CookieJar/连接池，避免并发竞争。
+        - ``base`` 为 None（测试桩/无登录态）时原样返回 None，保持旧行为。
+        - 主线程（base 传入且无并发）不会被替换——只在工作线程里生效。
+        """
+        if base is None:
+            return None
+        existing = getattr(_WORKER_TLS, "session", None)
+        if existing is not None:
+            return existing
+        s = self._session()
+        # 继承调用方 session 的关键状态（如登录 Cookie / 自定义头）
+        try:
+            s.cookies.update(base.cookies)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for key in ("Cookie", "Referer", "Accept-Language"):
+                if key in base.headers:
+                    s.headers[key] = base.headers[key]
+        except Exception:  # noqa: BLE001
+            pass
+        # 每线程固定一个不同 UA，错开指纹
+        idx = getattr(_WORKER_TLS, "ua_index", None)
+        if idx is None:
+            idx = threading.get_ident() % len(_UA_POOL)
+            _WORKER_TLS.ua_index = idx
+        s.headers["User-Agent"] = _UA_POOL[idx]
+        _WORKER_TLS.session = s
+        return s
+
     def _switch_domain(self, url: str,
                        session: Optional[requests.Session] = None) -> str:
         """请求失败后切到下一个候选域名，返回改写后的 URL。
@@ -162,6 +217,10 @@ class BiliBookSource(BookSource):
         limiter = self._img_limiter if image else self._limiter
         last_error: Optional[Exception] = None
         for attempt in range(retries):
+            # 全局 429 冷却：任一线程撞 429 后，所有线程的后续请求都先过
+            # 冷却窗口（对齐文库8 _SiteGate.slot()），避免冷却期内继续狂发。
+            if self._speedup is not None:
+                self._speedup.wait_cooldown()
             limiter.wait()
             try:
                 resp = session.get(url, timeout=30)
@@ -636,14 +695,24 @@ class BiliBookSource(BookSource):
         else:
             workers = min(4, max(1, len(pending)))  # 保守并发，配合 15/min 限流
 
+            def grab_one(i):
+                # 在工作线程内解析线程专属 Session（番茄方案）：复用连接 +
+                # 错开 UA，失败一律回退到传入的 base session。
+                ws = session
+                try:
+                    ws = self._worker_session(session) or session
+                except Exception:  # noqa: BLE001
+                    pass
+                return i, (self.chapter_text(ctx, catalog[i], ws, None) or "")
+
             def grab(indices, pool):
                 got = {}
-                fmap = {pool.submit(self.chapter_text, ctx, catalog[i], session, None): i
-                        for i in indices}
+                fmap = {pool.submit(grab_one, i): i for i in indices}
                 for fut in as_completed(fmap):
                     idx = fmap[fut]
                     try:
-                        got[idx] = fut.result() or ""
+                        _i, txt = fut.result()
+                        got[idx] = txt or ""
                     except Exception:  # noqa: BLE001
                         got[idx] = ""
                     done_count[0] += 1

@@ -69,6 +69,11 @@ class BiliSpeedController:
         self._cooldown_until = 0.0
         self._probed = False
         self._success_streak = 0     # 连续成功计数（撞 429 清零）
+        # 探测得到的安全天花板（gap 下限）：撞 429 回退后只恢复到这个
+        # 实测安全值，不再无脑冲回档位满速 0.5s 触发「爬回→撞→冷却→再爬」
+        # 的震荡。仅探测过的环境生效；未探测（下载中即时开启/测试桩）时
+        # 为 None，行为与旧版一致——仍能一路爬回该档满速。
+        self._probe_ceiling: Optional[float] = None
 
     # ------------------------------------------------------------- GUI 侧
 
@@ -111,6 +116,8 @@ class BiliSpeedController:
             if changed:
                 # 切换档位：清零连续成功计数，从该档重新起步
                 self._success_streak = 0
+                # 档位变了，旧的安全天花板不再适用，等新档探测重设
+                self._probe_ceiling = None
             if mode == MODE_OFF:
                 self._gap = DEFAULT_GAP
             elif immediate:
@@ -180,12 +187,34 @@ class BiliSpeedController:
                 gap = DEFAULT_GAP
         with self._lock:
             self._gap = gap
+            if gap < DEFAULT_GAP:
+                # 探测成功：实测安全值即恢复天花板，撞 429 回退后只爬回
+                # 这里，不再冲回档位满速导致反复触发 429。
+                self._probe_ceiling = gap
+            else:
+                # 探测失败/回退：起步仍按 4.0s 原速保证安全，但天花板
+                # 不能也设成 4.0 —— 那会把整本书永久锁死在最慢档（实测
+                # 10 轮里有 4 轮因此慢到 476s）。给一个温和的保守目标，
+                # 后续真撞 429 时 on_429 会自动按撞点上调。
+                self._probe_ceiling = min(
+                    DEFAULT_GAP, max(floor * 2.0, SAFE_GAP))
             self._apply_gap_locked()
         return gap
 
     def on_429(self) -> None:
-        """命中 429：回退保守间隔 + 进入冷却，保护下载成功率。"""
+        """命中 429：回退保守间隔 + 进入冷却，保护下载成功率。
+
+        若此前探测过，撞 429 说明当前天花板仍偏激进——把它下调一档
+        （gap 放大 1.5 倍，最多回到 DEFAULT_GAP），下一次恢复只到新天花板，
+        从而自动收敛到本机真正能稳定跑的速度，避免反复撞 429。
+        """
         with self._lock:
+            hit_gap = self._gap
+            if self._probe_ceiling is not None:
+                # 撞点比天花板还慢时（冷却后爬升途中又撞），也据此收紧
+                reference = max(hit_gap, self._probe_ceiling)
+                self._probe_ceiling = min(
+                    DEFAULT_GAP, max(self._probe_ceiling, reference * 1.5))
             self._gap = DEFAULT_GAP
             self._cooldown_until = time.monotonic() + COOLDOWN_SECONDS
             self._success_streak = 0
@@ -210,9 +239,12 @@ class BiliSpeedController:
                 return
             self._success_streak = 0
             floor = RAGE_GAP if self._mode == MODE_RAGE else SAFE_GAP
-            if self._gap > floor:
-                # 降档（乘 0.5），约 12 章从 4.0s 爬回满速，不设惩罚地板
-                self._gap = max(floor, self._gap * 0.5)
+            # 恢复目标：探测过就到安全天花板为止，没探测过维持旧行为到档位满速
+            target = floor if self._probe_ceiling is None else max(
+                floor, self._probe_ceiling)
+            if self._gap > target:
+                # 降档（乘 0.5），不越过恢复目标
+                self._gap = max(target, self._gap * 0.5)
                 self._apply_gap_locked()
 
     def wait_cooldown(self) -> None:
