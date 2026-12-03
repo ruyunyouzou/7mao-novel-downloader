@@ -32,9 +32,34 @@ from gui.plugin.base import (
     Plugin, PluginMeta, DownloaderBase, DownloadResult, DownloadCancelled,
 )
 from gui.datastore import DataStore
+from gui.resource_path import resource_path
 from plugins.vendor.legado_lite import RuleEngine, SourceStore, LegadoBookSource
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 内置预置书源：从 ZWolken/Light-Novel-Yuedu-Source 合集提取，
+# 经本内核（legado_lite 不支持 JS）实测「搜索→详情→目录→正文」全链路可用。
+_PRESET_NAME = "legado_preset_sources.json"
+# 候选路径：覆盖源码模式、打包模式（resource_path 拼 exe 同级）、
+# 以及资源被收集到 gui/resources 的历史布局，任一命中即可。
+_PRESET_CANDIDATES = [
+    resource_path("src", "gui", "resources", _PRESET_NAME),
+    resource_path("gui", "resources", _PRESET_NAME),
+    os.path.join(_PLUGIN_DIR, "..", "gui", "resources", _PRESET_NAME),
+]
+
+
+def load_preset_sources() -> List[Dict[str, Any]]:
+    """读取内置预置书源；文件缺失/损坏时返回空列表，绝不影响插件加载。"""
+    for path in _PRESET_CANDIDATES:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+        except Exception:  # noqa: BLE001 - 单个候选失败则尝试下一个
+            continue
+    return []
 
 
 class LegadoDownloader(DownloaderBase):
@@ -199,8 +224,9 @@ class LegadoSourcePage(QWidget):
         root.setSpacing(10)
 
         tip = QLabel(
-            "导入阅读（Legado）书源 JSON 后，可搜索书籍并加入下载队列；"
-            "下载复用本软件现有的 TXT / EPUB 导出与全部美化设置。")
+            "内置书源已实测可用（轻小说百科 / 轻之文库），点「一键导入推荐书源」即可添加；"
+            "也可自行导入阅读（Legado）书源 JSON 搜索下载。下载复用现有 TXT / EPUB 导出与全部美化。\n"
+            "注意：本内核不支持 JS 规则与需登录站点，这类书源即使导入也无法搜索/下载。")
         tip.setWordWrap(True)
         root.addWidget(tip)
 
@@ -212,13 +238,18 @@ class LegadoSourcePage(QWidget):
         src_row.addWidget(self.source_list, 4)
 
         src_btns = QVBoxLayout()
+        self.btn_preset = QPushButton("一键导入推荐书源")
+        self.btn_preset.setObjectName("legadoPresetBtn")
         self.btn_file = QPushButton("导入本地 JSON")
         self.btn_url = QPushButton("从 URL 导入")
         self.btn_toggle = QPushButton("启用/停用")
         self.btn_remove = QPushButton("删除书源")
-        for btn in (self.btn_file, self.btn_url, self.btn_toggle, self.btn_remove):
-            btn.setObjectName("legadoBtn")
+        for btn in (self.btn_preset, self.btn_file, self.btn_url,
+                    self.btn_toggle, self.btn_remove):
+            btn.setObjectName(
+                "legadoPresetBtn" if btn is self.btn_preset else "legadoBtn")
             src_btns.addWidget(btn)
+        self.btn_preset.clicked.connect(self._import_preset)
         self.btn_file.clicked.connect(self._import_file)
         self.btn_url.clicked.connect(self._import_url)
         self.btn_toggle.clicked.connect(self._toggle_source)
@@ -241,15 +272,11 @@ class LegadoSourcePage(QWidget):
         self.result_list.setSelectionMode(QAbstractItemView.SingleSelection)
         root.addWidget(self.result_list, 3)
 
-        # ---- 下载
+        # ---- 下载（与文库8/哔哩一样，点按钮弹出公共下载选项对话框）
         dl_row = QHBoxLayout()
-        self.fmt_combo = QComboBox()
-        self.fmt_combo.addItems(["TXT", "EPUB", "分章TXT"])
-        self.btn_download = QPushButton("加入下载队列")
+        self.btn_download = QPushButton("下载（打开选项）")
         self.btn_download.setObjectName("legadoBtn")
         self.btn_download.clicked.connect(self._enqueue)
-        dl_row.addWidget(QLabel("格式"))
-        dl_row.addWidget(self.fmt_combo)
         dl_row.addWidget(self.btn_download, 1)
         root.addLayout(dl_row)
 
@@ -259,6 +286,11 @@ class LegadoSourcePage(QWidget):
 
         self.setStyleSheet("""
             QPushButton#legadoBtn{padding:6px 10px;border-radius:6px;}
+            QPushButton#legadoPresetBtn{
+                padding:7px 10px;border-radius:6px;font-weight:bold;
+                background:#2d7d46;color:#fff;border:1px solid #256b3b;
+            }
+            QPushButton#legadoPresetBtn:hover{background:#348e50;}
             QLineEdit{padding:6px 8px;border-radius:6px;}
         """)
 
@@ -295,6 +327,30 @@ class LegadoSourcePage(QWidget):
         self.status.setText(
             f"导入完成：新增 {len(stat['added'])} 个，跳过 {len(stat['skipped'])} 个"
             f"（同名书源不会覆盖）")
+
+    def _import_preset(self) -> None:
+        """一键导入内置预置书源（实测可用的轻小说百科 / 轻之文库）。"""
+        presets = load_preset_sources()
+        if not presets:
+            QMessageBox.warning(self, "导入失败",
+                                "内置推荐书源资源缺失，请更新软件或从 URL 自行导入。")
+            return
+        names = "、".join(
+            str(s.get("bookSourceName") or "?") for s in presets)
+        try:
+            stat = self.store.add_json(
+                json.dumps(presets, ensure_ascii=False), "内置推荐")
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导入失败", f"书源 JSON 解析失败：{exc}")
+            return
+        self._reload_sources()
+        if stat["added"]:
+            self.status.setText(
+                f"已导入推荐书源：{names}；新增 {len(stat['added'])} 个，"
+                f"跳过 {len(stat['skipped'])} 个（已存在不覆盖）")
+        else:
+            self.status.setText(
+                f"推荐书源已在列表中（{names}），无需重复导入。")
 
     def _import_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -371,18 +427,54 @@ class LegadoSourcePage(QWidget):
         if not item or not src:
             QMessageBox.information(self, "提示", "请先搜索并选中一本书")
             return
-        book = dict(item.data(Qt.UserRole) or {})
-        book["legado_source"] = str(src["name"])
-        fmt_key = {"TXT": "txt", "EPUB": "epub", "分章TXT": "chapter"}.get(
-            self.fmt_combo.currentText(), "txt")
         mw = self.mw
         queue = getattr(mw, "queue_view", None)
         if queue is None:
             QMessageBox.information(self, "提示", "下载队列尚未就绪")
             return
+
+        book = dict(item.data(Qt.UserRole) or {})
+        book["legado_source"] = str(src["name"])
+        # 与文库8/哔哩共用同一个下载选项对话框：章节范围、文件名模板、
+        # EPUB 字体/颜色、对话着色、题图尾图等选项完全一致。
+        from PySide6.QtWidgets import QDialog
+        from gui.download_dialog import DownloadDialog
+        from gui.qimao_core import CHAPTER_TITLE_COLOR, VOLUME_TITLE_COLOR
+        gs = mw.store  # 全局设置（与 main_window._start_download 同源）
+        dlg = DownloadDialog(
+            book,
+            fmt="txt",
+            template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
+            parent=self,
+            chapter_font=str(gs.settings_get(
+                "epub_chapter_font", "builtin:mashan") or "builtin:mashan"),
+            volume_font=str(gs.settings_get(
+                "epub_volume_font", "builtin:zhimang") or "builtin:zhimang"),
+            chapter_color=str(gs.settings_get(
+                "epub_chapter_color", CHAPTER_TITLE_COLOR) or CHAPTER_TITLE_COLOR),
+            volume_color=str(gs.settings_get(
+                "epub_volume_color", VOLUME_TITLE_COLOR) or VOLUME_TITLE_COLOR),
+            colorize_dialogue=bool(gs.settings_get("epub_colorize_dialogue", True)),
+            smart_art=bool(gs.settings_get("epub_smart_art", True)),
+            chapter_hero=bool(gs.settings_get("epub_chapter_hero", False)),
+            hero_mode=str(gs.settings_get("epub_hero_mode", "rotate") or "rotate"),
+            hero_fixed=str(gs.settings_get("epub_hero_fixed", "") or ""),
+            chapter_tail=bool(gs.settings_get("epub_chapter_tail", False)),
+            tail_mode=str(gs.settings_get("epub_tail_mode", "rotate") or "rotate"),
+            tail_fixed=str(gs.settings_get("epub_tail_fixed", "") or ""),
+        )
+        if dlg.exec() != QDialog.Accepted:
+            return
+        fmt = dlg.format()
+        options = dlg.options()
+        options["legado_source"] = str(src["name"])
         save_dir = mw.resolve_save_dir("legado")
-        queue.add_task(book, save_dir, fmt_key, options={"legado_source": src["name"]})
-        self.status.setText(f"已加入下载队列：《{book.get('title')}》（{fmt_key.upper()}）")
+        queue.add_task(book, save_dir, fmt, options=options)
+        scope = ""
+        if options.get("start_chapter"):
+            scope = f"（第{options['start_chapter']}-{options['end_chapter']}章）"
+        self.status.setText(
+            f"已加入下载队列：《{book.get('title')}》（{fmt.upper()}）{scope}")
 
 
 class LegadoSourcePlugin(Plugin):

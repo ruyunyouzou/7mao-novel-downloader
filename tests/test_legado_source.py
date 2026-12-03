@@ -233,3 +233,128 @@ def test_downloader_reuses_build_txt(monkeypatch):
     assert calls["fmt"] == "epub"
     assert calls["source"].source_key == "legado"
     assert calls["title_hint"] == "测试轻小说"
+
+
+# ---------------------------------------------------------------- 内置预置书源
+
+def test_preset_sources_loadable():
+    """内置预置书源资源可被加载，且恰好是实测可用的两个站。"""
+    from plugins.legado_source_plugin import load_preset_sources
+
+    presets = load_preset_sources()
+    names = {s.get("bookSourceName") for s in presets}
+    assert "轻小说百科" in names
+    assert "轻之文库" in names
+
+
+def test_preset_sources_have_no_critical_js_rules():
+    """关键链路（搜索/目录/章节名/正文）都不能用 JS——本内核不支持。
+
+    轻之文库原始书源的 chapterName 是 JS 规则（拼卷名），已改写为纯
+    getter「text」，既保留真实章节名又不依赖 JS，此处一并守护。
+    """
+    from plugins.legado_source_plugin import load_preset_sources
+
+    def has_js(v):
+        s = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        return "<js>" in s or "@js:" in s or "js:" in s
+
+    for src in load_preset_sources():
+        rs = src.get("ruleSearch", {})
+        rt = src.get("ruleToc", {})
+        rc = src.get("ruleContent", {})
+        # 关键字段必须存在且不含 JS
+        assert src.get("searchUrl") and not has_js(src.get("searchUrl"))
+        for k in ("bookList", "name", "bookUrl"):
+            assert rs.get(k) and not has_js(rs.get(k)), f"{src['bookSourceName']} 搜索.{k}"
+        assert rt.get("chapterList") and not has_js(rt.get("chapterList"))
+        assert rt.get("chapterUrl") and not has_js(rt.get("chapterUrl"))
+        # 章节名也必须无 JS，否则会退化成「第N章」
+        assert rt.get("chapterName") and not has_js(rt.get("chapterName"))
+        assert rc.get("content") and not has_js(rc.get("content"))
+
+
+def test_preset_import_dedup(monkeypatch):
+    """一键导入把预置源写入存储；重复导入不会覆盖/重复。"""
+    import plugins.legado_source_plugin as plugin_mod
+
+    fake_store = SourceStore(FakeDataStore())
+    monkeypatch.setattr(plugin_mod, "SourceStore", lambda *a, **k: fake_store)
+    presets = plugin_mod.load_preset_sources()
+
+    first = fake_store.add_json(json.dumps(presets, ensure_ascii=False), "内置推荐")
+    assert set(first["added"]) == {s["bookSourceName"] for s in presets}
+    second = fake_store.add_json(json.dumps(presets, ensure_ascii=False), "内置推荐")
+    assert second["added"] == []
+    assert len(second["skipped"]) == len(presets)
+
+
+# ---------------------------------------------------------------- 下载选项对齐
+
+def test_enqueue_uses_download_dialog_with_full_options(qt_app_session, monkeypatch):
+    """书源页下载必须弹公共 DownloadDialog，选项与文库8/哔哩一致。"""
+    import plugins.legado_source_plugin as plugin_mod
+    import gui.download_dialog as dd
+
+    # 轻量 mw：只提供书源页 _enqueue 需要的三个属性
+    class FakeStore:
+        def settings_get(self, key, default=None):
+            return default
+
+    added = {}
+
+    class FakeQueue:
+        def add_task(self, book, save_dir, fmt, options=None):
+            added.update(book=book, save_dir=save_dir, fmt=fmt, options=options or {})
+
+    class FakeMW:
+        store = FakeStore()
+        queue_view = FakeQueue()
+
+        @staticmethod
+        def resolve_save_dir(source=""):
+            return f"/tmp/{source}"
+
+    # 让 DownloadDialog 走「接受」并吐出与文库8/哔哩同款全套选项
+    full_options = {
+        "start_chapter": 3, "end_chapter": 50,
+        "filename_template": "{title}_自定义",
+        "chapter_font": "builtin:xxx", "volume_font": "builtin:yyy",
+        "chapter_color": "#123456", "volume_color": "#654321",
+        "colorize_dialogue": True, "smart_art": False,
+        "chapter_hero": True, "hero_mode": "fixed", "hero_fixed": "k1",
+        "chapter_tail": True, "tail_mode": "rotate", "tail_fixed": "",
+    }
+    monkeypatch.setattr(dd.DownloadDialog, "exec", lambda self, *_a, **_k: 1)
+    monkeypatch.setattr(dd.DownloadDialog, "format", lambda self: "epub")
+    monkeypatch.setattr(dd.DownloadDialog, "options", lambda self: dict(full_options))
+
+    page = plugin_mod.LegadoSourcePage(FakeMW())
+    try:
+        book = {"id": "https://x.test/book/1", "title": "测试书", "source": "legado"}
+        page._results = [book]
+        # 构造一个选中项指向该书
+        from PySide6.QtWidgets import QListWidgetItem
+        from PySide6.QtCore import Qt
+        lw = QListWidgetItem("测试书")
+        lw.setData(Qt.UserRole, book)
+        page.result_list.addItem(lw)
+        page.result_list.setCurrentItem(lw)
+
+        # 选中一个书源（否则 _current_source 为空）
+        fake_store = SourceStore(FakeDataStore())
+        fake_store.add_json(json.dumps(SOURCE))
+        page.store = fake_store
+        page._reload_sources()
+        page.source_list.setCurrentRow(0)
+
+        page._enqueue()
+    finally:
+        page.deleteLater()
+
+    assert added["fmt"] == "epub"
+    assert added["save_dir"] == "/tmp/legado"
+    assert added["options"]["legado_source"] == "测试源"
+    # 关键：对话框的全部选项原样透传，与文库8/哔哩一致
+    for k, v in full_options.items():
+        assert added["options"][k] == v, f"选项 {k} 未透传"

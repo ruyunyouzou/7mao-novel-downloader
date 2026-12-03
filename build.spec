@@ -32,6 +32,10 @@ datas = [
     ("src/gui/wenku8_core/data", "gui/wenku8_core/data"),
     # 哔哩内核混淆字体映射资源（bestnite 的 read.ttf / MI LANTING.ttf）
     ("src/gui/bili_core/fonts", "gui/bili_core/fonts"),
+    # 阅读书源内置预设（经内核实测可用：轻小说百科 / 轻之文库）
+    # 目标用 src/gui/resources，与 resource_path("src","gui","resources",...) 在
+    # 打包模式拼出的 <exe>/src/gui/resources 一致；源码模式亦为项目根同路径。
+    ("src/gui/resources", "src/gui/resources"),
 ]
 
 # 三方库数据（ebooklib 的模板等）
