@@ -1122,3 +1122,155 @@ def test_worker_session_none_passthrough():
     from gui.bili_core.source import BiliBookSource
     s = BiliBookSource(use_browser_fallback=False)
     assert s._worker_session(None) is None
+
+
+# ------------------------------------------------------------------ ShqWW 补全：彩页去重 / 失效链接修复
+
+def test_dedup_illustration_images_removes_body_images_from_color_page():
+    """彩页插图去重：插图章里删掉正文已出现的图，保留独有图，正文零改动。"""
+    from gui.bili_core.source import dedup_illustration_images, _IMG_MARK
+
+    b1, b2, color_only = (f"https://img.test/{x}.jpg" for x in ("a", "b", "c"))
+    body1 = "正文一\n" + _IMG_MARK.format(b1)
+    body2 = "正文二\n" + _IMG_MARK.format(b2)
+    color = ("彩页标题\n" + _IMG_MARK.format(b1) + "\n"
+             + _IMG_MARK.format(b2) + "\n" + _IMG_MARK.format(color_only))
+    catalog = [
+        {"title": "第一章"}, {"title": "第二章"}, {"title": "插图"},
+    ]
+    out = dedup_illustration_images([body1, body2, color], catalog)
+    assert out[0] == body1 and out[1] == body2, "正文章必须原样保留"
+    assert _IMG_MARK.format(b1) not in out[2], "正文已有的图不得在彩页重复"
+    assert _IMG_MARK.format(b2) not in out[2]
+    assert _IMG_MARK.format(color_only) in out[2], "彩页独有图必须保留"
+    assert "彩页标题" in out[2], "正文文字不得被误删"
+
+
+def test_dedup_illustration_images_no_catalog_conservative():
+    """无目录信息时保守：只把「图是真子集」的章当彩页，宁可不删。"""
+    from gui.bili_core.source import dedup_illustration_images, _IMG_MARK
+
+    a, b = "https://img.test/a.jpg", "https://img.test/b.jpg"
+    body = "正文\n" + _IMG_MARK.format(a) + "\n" + _IMG_MARK.format(b)
+    subset = "彩页\n" + _IMG_MARK.format(a)  # 是 body 的真子集
+    out = dedup_illustration_images([body, subset], None)
+    assert _IMG_MARK.format(a) not in out[1], "真子集章应识别为彩页并去重"
+    assert out[0] == body
+
+    # 两章图不重叠时不能乱猜
+    other = "另一章\n" + _IMG_MARK.format("https://img.test/z.jpg")
+    out2 = dedup_illustration_images([body, other], None)
+    assert out2 == [body, other], "无包含关系时不得删除任何图"
+
+
+def test_is_broken_chapter_url():
+    from gui.bili_core.source import is_broken_chapter_url
+
+    assert is_broken_chapter_url("javascript:;")
+    assert is_broken_chapter_url("javascript:void(0)")
+    assert is_broken_chapter_url("cid:123")
+    assert not is_broken_chapter_url("https://www.bilinovel.net/novel/3361/170499.html")
+
+
+def test_nav_url_from_html_next_and_prev():
+    """从相邻章 ReadParams 取上一页/下一页 URL，修补失效章节。"""
+    from gui.bili_core.source import nav_url_from_html
+
+    html = ("var ReadParams={url_previous:'/novel/3361/170498.html',"
+            "url_next:'/novel/3361/170500.html'};")
+    base = "https://www.bilinovel.net"
+    assert nav_url_from_html(html, "next", base).endswith("/novel/3361/170500.html")
+    assert nav_url_from_html(html, "prev", base).endswith("/novel/3361/170498.html")
+    assert nav_url_from_html("<html>无导航</html>", "next", base) == ""
+
+
+def test_fetch_catalog_keeps_broken_chapters_marked(monkeypatch):
+    """目录解析：失效链接不再丢弃，保留并标记 _broken 供后续修补。"""
+    import requests
+    from bs4 import BeautifulSoup
+    from gui.bili_core.source import BiliBookSource
+
+    s = BiliBookSource(use_browser_fallback=False)
+
+    class _Resp:
+        content = ('<div class="volume-chapters"><li class="jsChapter">'
+                   '<a href="/novel/3361/170499.html">正常章</a></li>'
+                   '<li class="jsChapter"><a href="javascript:;">失效章</a></li>'
+                   '</div>').encode("utf-8")
+        status_code = 200
+
+    monkeypatch.setattr(s, "_get", lambda *a, **k: _Resp())
+    cat = s.fetch_catalog("3361", None)
+    assert len(cat) == 2, "失效章也应保留在目录里，否则整本缺章"
+    assert cat[0]["url"].endswith("170499.html") and "_broken" not in cat[0]
+    assert cat[1].get("_broken") is True and cat[1]["url"] == ""
+    assert "失效章" in cat[1]["title"]
+
+
+def test_repair_broken_chapters_via_prev_nav(monkeypatch):
+    """失效章修补完整链路：上一章 url_next 给真 URL → 重抓 → 写回 results/catalog。"""
+    from gui.bili_core.source import BiliBookSource
+
+    s = BiliBookSource(use_browser_fallback=False)
+    catalog = [
+        {"id": "170498", "title": "上一章", "index": 1,
+         "url": "https://www.bilinovel.net/novel/3361/170498.html", "vol": "卷1"},
+        {"id": "javascript:;", "title": "失效章", "index": 2,
+         "url": "", "vol": "卷1", "_broken": True},
+    ]
+    prev_html = ("var ReadParams={url_previous:'/novel/3361/170497.html',"
+                 "url_next:'/novel/3361/170499.html'};")
+
+    def fake_get_page_html(session, url, *a, **k):
+        return prev_html if url.endswith("170498.html") else ""
+
+    monkeypatch.setattr(s, "_get_page_html", fake_get_page_html)
+    captured = {}
+
+    def fake_chapter_text(ctx, ch, session, report):
+        captured["url"] = ch.get("url")
+        return "失效章正文" if ch.get("url", "").endswith("170499.html") else ""
+
+    monkeypatch.setattr(s, "chapter_text", fake_chapter_text)
+    results = {}
+    s._repair_broken_chapters(None, catalog, None, results)
+    assert results.get(1) == "失效章正文", "修补后应把正文写回 results"
+    assert catalog[1]["url"].endswith("170499.html"), "catalog 应同步为真 URL"
+    assert "_broken" not in catalog[1], "修补成功后应摘掉 _broken 标记"
+    assert captured["url"].endswith("170499.html"), "重抓必须用修补后的真 URL"
+
+
+def test_repair_broken_chapters_via_next_nav_and_skip_normal(monkeypatch):
+    """反向修补：下一章 url_previous 给真 URL；正常章不触发任何额外请求。"""
+    from gui.bili_core.source import BiliBookSource
+
+    s = BiliBookSource(use_browser_fallback=False)
+    catalog = [
+        {"id": "javascript:;", "title": "失效章", "index": 1,
+         "url": "", "vol": "卷1", "_broken": True},
+        {"id": "170500", "title": "下一章", "index": 2,
+         "url": "https://www.bilinovel.net/novel/3361/170500.html", "vol": "卷1"},
+    ]
+    next_html = ("var ReadParams={url_previous:'/novel/3361/170499.html',"
+                 "url_next:'/novel/3361/170501.html'};")
+    calls = []
+
+    def fake_get_page_html(session, url, *a, **k):
+        calls.append(url)
+        return next_html if url.endswith("170500.html") else ""
+
+    monkeypatch.setattr(s, "_get_page_html", fake_get_page_html)
+    monkeypatch.setattr(
+        s, "chapter_text",
+        lambda ctx, ch, session, report: "补回正文" if ch.get("url", "").endswith("170499.html") else "")
+    results = {}
+    s._repair_broken_chapters(None, catalog, None, results)
+    assert results.get(0) == "补回正文"
+    assert catalog[0]["url"].endswith("170499.html")
+
+    # 全为正常章时零额外请求
+    normal = [{"id": "1", "title": "正常", "index": 1,
+               "url": "https://www.bilinovel.net/novel/3361/170500.html", "vol": "卷1"}]
+    calls.clear()
+    s._repair_broken_chapters(None, normal, None, {})
+    assert calls == [], "正常章节不应触发任何修补请求"

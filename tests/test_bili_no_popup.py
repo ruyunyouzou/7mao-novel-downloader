@@ -256,3 +256,45 @@ def test_verify_dialog_has_timeout_and_retry(qapp):
         assert "加载失败" in dlg.status.text()
     finally:
         dlg.close()
+
+
+def test_bili_search_hint_full_text_only_in_wrapping_label(qapp):
+    """未验证长提示：完整文案只写可换行的 result_hint，其余控件/状态栏写简短版。
+
+    修复前：同一段 120 字提示同时写进 result_hint（单行截断）、detail_text、
+    底部 status_label（单行截断），界面上重复出现两截被截断的长文字。
+    """
+    import gui.main_window as mw
+
+    fake = _FakeSelf(verified=False)
+    fake.status_label = _FakeText()
+
+    def _log(msg):
+        fake.logs.append(msg)
+        fake.status_label.setText(msg)  # 对齐真实 MainWindow.log 行为
+
+    fake.log = _log
+    long_msg = ("哔哩轻小说搜索需要先完成一次人工验证（站点有图片验证码）。"
+                "请点击窗口顶部「哔哩验证」按钮，在打开的浏览器里搜索任意关键词、"
+                "手动完成验证码，看到搜索结果后点「我已完成验证」；"
+                "之后 30 分钟内直接在搜索框搜索即可，结果会显示在这里，不会弹窗。")
+
+    mw.MainWindow._bili_search_hint(fake, long_msg)
+
+    # result_hint 承载完整文案（真实控件开启了自动换行）
+    assert fake.result_hint.text == long_msg
+    # 详情区与底部状态栏只写简短版，不再重复整段长文字
+    assert fake.detail_text.text != long_msg
+    assert len(fake.detail_text.text) < 40
+    assert fake.status_label.text != long_msg
+    assert len(fake.status_label.text) < 40
+    assert fake.logs and fake.logs[-1] == fake.status_label.text
+
+
+def test_result_hint_enables_word_wrap(qapp):
+    """结果区提示标签必须开启自动换行，长引导文案不会被截成一行。"""
+    # 直接构造真实主窗口代价高，用源码断言锁定 setWordWrap 接线
+    import pathlib
+    p = pathlib.Path(__file__).resolve().parents[1] / "src/gui/main_window.py"
+    code = p.read_text(encoding="utf-8")
+    assert "self.result_hint.setWordWrap(True)" in code, "result_hint 必须开启自动换行"

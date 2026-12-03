@@ -645,6 +645,8 @@ class MainWindow(QMainWindow):
         self.refresh_btn.hide()
         left_layout.addLayout(title_row)
         self.result_hint = hint_label(tr("search.recommend_hint"))
+        # 未验证哔哩等场景要显示较长的引导文案：允许自动换行，避免单行被截断。
+        self.result_hint.setWordWrap(True)
         left_layout.addWidget(self.result_hint)
 
         self.card_list = BookCardList()
@@ -1441,24 +1443,30 @@ class MainWindow(QMainWindow):
         self._refresh_bili_button()
 
     def _bili_search_hint(self, message: str) -> None:
-        """哔哩搜索的文字反馈：只写结果区与日志，绝不弹任何模态框。
+        """哔哩搜索的文字反馈：只写主界面，绝不弹任何模态框。
 
         用户明确要求：搜索一律在搜索框发起、结果回填主界面；验证做成顶部
         「哔哩验证」独立入口（像文库8登录）。所以未验证 / 验证过期 / 搜索失败
         都只在主界面给文字提示，引导用户主动去点顶部入口，不再自动弹验证框或错误框。
+
+        显示规则（修复长提示重复 + 截断）：
+        - 完整文案只写结果区的 result_hint（已开启自动换行），一处完整展示；
+        - 详情区 / 底部状态栏只写简短摘要，避免同一段长文字在单行控件里
+          重复出现、被截断成「……不会再弹」的样子。
         """
+        short = "哔哩搜索需要先完成验证，请点击顶部「哔哩验证」"
         try:
             if hasattr(self, "result_title"):
                 self.result_title.setText("搜索提示")
             if hasattr(self, "result_hint"):
                 self.result_hint.setText(message)
             if hasattr(self, "detail_text"):
-                self.detail_text.setPlainText(message)
+                self.detail_text.setPlainText(short)
             if hasattr(self, "detail_download_btn"):
                 self.detail_download_btn.setEnabled(False)
         except Exception:  # noqa: BLE001 - 反馈失败不影响搜索主流程
             pass
-        self.log(message)
+        self.log(short)
 
     def _open_account_dialog(self) -> None:
         """打开账号本地配置对话框（非真实登录）。"""

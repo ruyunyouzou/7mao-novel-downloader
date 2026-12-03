@@ -479,24 +479,6 @@ QPushButton#queueVolToggle {{
     color: {ACCENT}; font-size: 11px; padding: 6px 2px 2px 2px; text-align: center;
 }}
 QPushButton#queueVolToggle:hover {{ color: {ACCENT_HOVER}; }}
-/* 哔哩任务卡片专用：下载提速开关（其他书源不显示） */
-QPushButton#queueSpeedup {{
-    background: rgba(179,157,219,.10); border: 1px solid rgba(179,157,219,.45);
-    border-radius: 9px; color: {ACCENT}; font-size: 10.5px;
-    padding: 2px 8px; min-height: 16px;
-}}
-QPushButton#queueSpeedup:hover {{ background: rgba(179,157,219,.22); }}
-QPushButton#queueSpeedup[active="safe"] {{
-    background: rgba(102,187,106,.20); border-color: #66bb6a;
-    color: #81c784; font-weight: 600;
-}}
-QPushButton#queueSpeedup[active="rage"] {{
-    background: rgba(255,112,67,.24); border-color: #ff7043;
-    color: #ff8a65; font-weight: 700;
-}}
-QPushButton#queueSpeedup:disabled {{
-    background: transparent; border-color: #555; color: #777;
-}}
 QWidget#queueVolArea {{ background: transparent; }}
 QLabel#queueVolSummary {{ color: {TEXT_DIM}; font-size: 11px; padding: 2px 0; }}
 QLabel#queueVolIdx {{
@@ -626,23 +608,6 @@ QPushButton#queueVolToggle {{
     color: #7E6AA6; font-size: 11px; padding: 6px 2px 2px 2px; text-align: center;
 }}
 QPushButton#queueVolToggle:hover {{ color: #5f4d82; }}
-/* 哔哩任务卡片专用：下载提速开关（浅色） */
-QPushButton#queueSpeedup {{
-    background: #f3eefb; border: 1px solid #d4c4ee; border-radius: 9px;
-    color: #7E6AA6; font-size: 10.5px; padding: 2px 8px; min-height: 16px;
-}}
-QPushButton#queueSpeedup:hover {{ background: #e9dff8; }}
-QPushButton#queueSpeedup[active="safe"] {{
-    background: #e8f5e9; border-color: #81c784;
-    color: #2e7d32; font-weight: 600;
-}}
-QPushButton#queueSpeedup[active="rage"] {{
-    background: #ffe0d6; border-color: #ff7043;
-    color: #d84315; font-weight: 700;
-}}
-QPushButton#queueSpeedup:disabled {{
-    background: transparent; border-color: #ddd; color: #aaa;
-}}
 QWidget#queueVolArea {{ background: transparent; }}
 QLabel#queueVolSummary {{ color: #666; font-size: 11px; padding: 2px 0; }}
 QLabel#queueVolIdx {{

@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""哔哩轻小说「下载提速」开关回归测试。
+"""哔哩轻小说「下载提速」回归测试。
 
 覆盖：
-- 控制器三态（关闭=4s / 下载前开启=探测后决定 / 下载中开启=1.5s 立即生效）；
+- 控制器三态能力（off / safe / rage 的 gap 与探测梯度，作为内部实现保留）；
 - 429 立即回退 4s + 冷却；探测异常一律回退，绝不中断下载；
 - 仅哔哩插件收到控制器，其他书源零影响；下载中改 gap 下一章即生效；
-- 任务卡片按钮仅哔哩显示、终态禁用、点击发信号。
+- UI 已砍掉档位切换按钮：哔哩任务默认即以最优 rage 策略下载。
+
+注：长程实测（200 章）证明 v6.0.19 的「探测 + 安全天花板」策略最优
+（440s / 2 次 429），v6.0.17 快恢复策略因反复撞 429 震荡最慢（809s）。
+故队列不再暴露档位按钮，固定用该策略。
 """
 import os
 import sys
@@ -279,49 +283,23 @@ def _task(source="bilinovel", status="waiting", speedup=False):
             "created_at": "2026-12-01 22:00", "speedup": speedup}
 
 
-def _visible(widget):
-    return not widget.isHidden()
-
-
-def test_card_button_only_for_bili_and_terminal_disabled(qapp):
+def test_card_has_no_speedup_button(qapp):
+    """档位按钮已砍掉：卡片不再有 speed_btn / speedup_toggled 信号。"""
     from gui.views.queue_view import TaskCard
     card = TaskCard(FakeView())
     card.update_data(_task())
-    assert _visible(card.speed_btn), "哔哩任务应显示提速按钮"
-    assert card.speed_btn.text() == "提速"
-    assert card.speed_btn.isEnabled()
-
-    card.update_data(_task(source="wenku8"))
-    assert not _visible(card.speed_btn), "非哔哩任务不得显示按钮"
-
-    card.update_data(_task(status="done"))
-    assert not card.speed_btn.isEnabled(), "已完成任务应禁用按钮"
-
-
-def test_card_button_cycles_three_modes(qapp):
-    """三态循环：off→safe→rage→off，按钮文案随之变化。"""
-    from gui.views.queue_view import TaskCard
-    card = TaskCard(FakeView())
-    card.update_data(_task(speedup="off"))
-    seen = []
-    card.speedup_toggled.connect(lambda tid, mode: seen.append((tid, mode)))
-
-    card.speed_btn.click()
-    assert seen[-1] == ("t1", "safe")
-    card.update_data(_task(speedup="safe"))
-    assert card.speed_btn.text() == "提速中"
-    card.speed_btn.click()
-    assert seen[-1] == ("t1", "rage")
-    card.update_data(_task(speedup="rage"))
-    assert card.speed_btn.text() == "狂暴"
-    card.speed_btn.click()
-    assert seen[-1] == ("t1", "off")
+    assert not hasattr(card, "speed_btn"), "提速档位按钮应已移除"
+    assert not hasattr(TaskCard, "speedup_toggled"), "档位切换信号应已移除"
+    # 渲染不应因缺少按钮而崩溃
+    for t in (_task(source="wenku8"), _task(status="done"),
+              _task(speedup="rage")):
+        card.update_data(t)
 
 
 # ------------------------------------------------------------ QueueView 接线
 
-def test_queue_toggle_waiting_vs_running(qapp, tmp_path):
-    """等待中开启=下载时探测；下载中开启=立即 1.5s；非哔哩任务不创建控制器。"""
+def test_queue_defaults_to_best_strategy(qapp, tmp_path):
+    """默认即最优：哔哩任务自动拿 rage 控制器；非哔哩任务不创建控制器。"""
     from gui.datastore import DataStore
     from gui.views.queue_view import QueueView
 
@@ -334,31 +312,18 @@ def test_queue_toggle_waiting_vs_running(qapp, tmp_path):
             "save_path": str(tmp_path), "format": "txt"})
         tid = task["id"]
 
-        # 等待中开启提速：保持原速，等真正下载时再探测
-        view._on_speedup_toggled(tid, "safe")
-        assert store.queue_find(tid).get("speedup") == "safe"
-        ctrl = view._speed_controllers[tid]
-        assert ctrl.enabled is True and ctrl.gap == 4.0
+        ctrl = view._controller_for(tid, task)
+        assert ctrl.mode == "rage", "哔哩任务默认应用最优 rage 策略"
+        assert ctrl.enabled is True
+        assert ctrl.gap == 4.0, "下载前保持原速，真正下载时由探测决定"
+        assert ctrl.probe_gaps() == (1.0, 0.6, 0.5), "走激进探测梯度"
+        assert view._controller_for(tid, task) is ctrl, "同一任务复用同一控制器"
 
-        # 模拟正在下载：safe→立即 1.5s；rage→立即 0.5s；关闭→原速
-        class _Runner:
-            def isFinished(self):
-                return False
-        view._runners[tid] = _Runner()
-        view._on_speedup_toggled(tid, "safe")
-        assert ctrl.gap == 1.5, "下载中切提速档必须立即生效"
-        view._on_speedup_toggled(tid, "rage")
-        assert ctrl.gap == 0.5, "下载中切狂暴档必须立即生效（最快安全值）"
-        assert ctrl.mode == "rage"
-        view._on_speedup_toggled(tid, "off")
-        assert ctrl.gap == 4.0 and ctrl.enabled is False
-
-        # 非哔哩任务：按钮信号即使误发也不得创建控制器
+        # 非哔哩任务：_start_task 不传控制器，_is_bili_task 为假
         t2 = store.queue_add({
             "book": {"id": "2", "title": "别的书", "source": "wenku8"},
             "save_path": str(tmp_path), "format": "txt"})
-        view._on_speedup_toggled(t2["id"], "rage")
-        assert t2["id"] not in view._speed_controllers
+        assert view._is_bili_task(t2) is False
     finally:
         view._timer.stop()
         view.close()

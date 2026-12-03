@@ -63,6 +63,85 @@ _ID_RE = re.compile(r"(?:linovelib\.com|bilinovel\.(?:com|net))/(?:novel|downloa
 _CHAPTER_ID_IN_URL = re.compile(r"/novel/(\d+)/(\d+)\.html")
 _PAGE_URL_RE = re.compile(r"url_previous:['\"]([^'\"]*)['\"],url_next:['\"]([^'\"]*)['\"]")
 _IMG_MARK = "[[WENKU8IMG:{}]]"
+_IMG_MARK_RE = re.compile(r"\[\[WENKU8IMG:([^\]]+)\]\]")
+# 目录里失效章节的占位形式（ShqWW/bilinovel-download 的 check_url 同款）
+_BROKEN_URL_RE = re.compile(r"javascript|(?:^|[:/])\bcid\b", re.I)
+
+
+def is_broken_chapter_url(url: str) -> bool:
+    """目录里失效章节链接：``javascript:;`` 或含 ``cid`` 占位，抓不到正文。"""
+    return bool(_BROKEN_URL_RE.search(str(url or "")))
+
+
+def nav_url_from_html(html: str, which: str = "next", base: str = "") -> str:
+    """从章节 HTML 的 ReadParams 里取「上一页/下一页」链接，修补失效章节 URL。
+
+    对标 ShqWW/bilinovel-download 的 ``get_prev_url`` / 正向修复：失效章节本身
+    抓不到，但相邻章的翻页导航里带着它的真实 URL。
+    """
+    match = _PAGE_URL_RE.search(html or "")
+    if not match:
+        return ""
+    raw = match.group(1) if which == "prev" else match.group(2)
+    if not raw:
+        return ""
+    if raw.startswith("http"):
+        return raw
+    return urljoin(base or _SITE, raw)
+
+
+def dedup_illustration_images(texts, catalog=None) -> list:
+    """彩页插图去重：插图章里删掉正文已出现的图片标记，避免 EPUB 重复内嵌。
+
+    ShqWW/bilinovel-download 的做法是「彩页生成后删掉正文里已出现的 img 行」。
+    我们这边图片以 ``[[WENKU8IMG:url]]`` 标记承载，因此在全书预取完成后做一次
+    纯字符串后处理即可：收集所有非插图章的图片 URL，从插图章文本里删掉这些标记。
+
+    - 只删除图片标记行，绝不动正文文字；
+    - 无 catalog 时按「含图多的章是正文、含图少的是彩页」启发式兜底，宁可不删。
+    """
+    marks = [_IMG_MARK_RE.findall(t or "") for t in texts]
+    if not any(marks):
+        return list(texts)
+
+    illustration_idx = set()
+    if catalog is not None:
+        for i, ch in enumerate(catalog):
+            title = str((ch or {}).get("title") or "")
+            if re.search(r"插图|插画|插圖|彩页|彩頁", title):
+                illustration_idx.add(i)
+    # 无目录信息时不猜：只有「某章图片是其他章图片的真子集」才视为彩页
+    if catalog is None:
+        for i, urls in enumerate(marks):
+            if not urls:
+                continue
+            for j, other in enumerate(marks):
+                if i == j or not other:
+                    continue
+                if set(urls) < set(other):
+                    illustration_idx.add(i)
+                    break
+    if not illustration_idx:
+        return list(texts)
+
+    # 正文章（非插图章）出现过的全部图片 URL
+    body_urls = set()
+    for i, urls in enumerate(marks):
+        if i not in illustration_idx:
+            body_urls.update(urls)
+    if not body_urls:
+        return list(texts)
+
+    result = []
+    for i, text in enumerate(texts):
+        if i in illustration_idx and text:
+            # 只删「正文已收录」的图片标记，保留插图章独有图片
+            text = _IMG_MARK_RE.sub(
+                lambda m: "" if m.group(1) in body_urls else m.group(0), text)
+            # 清理因删除产生的空行（连续 3+ 换行压成 1 个）
+            text = re.sub(r"\n{3,}", "\n\n", text)
+        result.append(text)
+    return result
 
 
 class BiliError(Exception):
@@ -310,9 +389,12 @@ class BiliBookSource(BookSource):
 
         def add_chapter(link, vol: str) -> None:
             href = str(link.get("href") or "")
-            if not href or "javascript" in href.lower():
+            if not href:
                 return
-            url = self._fix_img(href) or urljoin(self.base_url, href)
+            # 失效链接（javascript:; / cid 占位）：保留条目并标记，下游 chapter_text
+            # 会尝试用相邻章节导航修补；直接丢弃会导致目录缺章、正文不完整。
+            broken = is_broken_chapter_url(href)
+            url = "" if broken else (self._fix_img(href) or urljoin(self.base_url, href))
             cid_match = _CHAPTER_ID_IN_URL.search(url)
             cid = cid_match.group(2) if cid_match else ""
             if cid and cid in seen:
@@ -320,11 +402,12 @@ class BiliBookSource(BookSource):
             if cid:
                 seen.add(cid)
             catalog.append({
-                "id": cid or url,
+                "id": cid or (href if broken else url) or f"broken-{len(catalog)}",
                 "title": link.get_text(" ", strip=True) or f"第{len(catalog) + 1}章",
                 "index": len(catalog) + 1,
                 "url": url,
                 "vol": vol,
+                **({"_broken": True} if broken else {}),
             })
 
         # 新版站点：目录页平铺 .volume-chapters > li
@@ -650,6 +733,60 @@ class BiliBookSource(BookSource):
 
     # ---------------------------------------------------------------- 预取
 
+    def _repair_broken_chapters(self, ctx, catalog, session, results) -> None:
+        """修补目录里失效章节链接：从相邻章翻页导航取真 URL 后重抓。
+
+        对标 ShqWW/bilinovel-download 的正向/反向递归修复，但更轻量：
+        - 只处理 ``_broken`` 占位项（正常章节零开销）；
+        - 正向：从 i-1 章 HTML 的 url_next 取；反向：从 i+1 章的 url_previous 取；
+        - 最多探测相邻 1 章，取到就重抓，取不到就放弃（不拖垮整本、不手动输入）。
+        """
+        broken = [i for i, ch in enumerate(catalog) if ch.get("_broken")]
+        if not broken:
+            return
+        nav_cache: Dict[int, str] = {}
+
+        def nav_html(idx: int) -> str:
+            if idx in nav_cache:
+                return nav_cache[idx]
+            html = ""
+            ch = catalog[idx]
+            url = str(ch.get("url") or "")
+            if url:
+                try:
+                    html = self._get_page_html(session, url)
+                except Exception:  # noqa: BLE001
+                    html = ""
+            nav_cache[idx] = html
+            return html
+
+        for i in broken:
+            if results.get(i):  # 已有正文（缓存命中）无需修补
+                continue
+            real_url = ""
+            # 正向：上一章的「下一页」指向本章
+            if i > 0:
+                real_url = nav_url_from_html(nav_html(i - 1), "next", self.base_url)
+            # 反向：下一章的「上一页」指向本章
+            if not real_url and i + 1 < len(catalog):
+                real_url = nav_url_from_html(nav_html(i + 1), "prev", self.base_url)
+            if not real_url:
+                continue
+            fixed = dict(catalog[i])
+            fixed["url"] = real_url
+            fixed.pop("_broken", None)
+            try:
+                text = self.chapter_text(ctx, fixed, session, None) or ""
+                if text:
+                    results[i] = text
+                    # 同步回 catalog：先 clear 再 update，确保旧的 _broken 标记
+                    # 一并移除（单用 update 不会删掉已存在的键，会导致重复导出时
+                    # 再次尝试修补同一章）。
+                    catalog[i].clear()
+                    catalog[i].update(fixed)
+            except Exception:  # noqa: BLE001
+                pass
+
     def context(self, book_id: str, session, report):
         # 使用 _ImageWriter 的 get_image 钩子需要内置图片缓存，故这里是无操作上下文
         from contextlib import nullcontext
@@ -678,6 +815,7 @@ class BiliBookSource(BookSource):
         if not pending:
             done_report(total)
             texts = [cached.get(i, "") for i in range(total)]
+            texts = dedup_illustration_images(texts, catalog)
             self._prefetch_images(texts)
             return texts
 
@@ -731,7 +869,13 @@ class BiliBookSource(BookSource):
                     results[i] = self.chapter_text(ctx, catalog[i], session, None) or ""
                 except Exception:  # noqa: BLE001
                     results[i] = ""
+        # 失效章节链接修补（ShqWW 方案）：目录里 javascript/cid 占位项抓不到正文，
+        # 用相邻章的「上一页/下一页」导航拿到真实 URL 后再抓一次。只在失效项上
+        # 触发，正常章节零额外请求，不影响限速与狂暴手感。
+        self._repair_broken_chapters(ctx, catalog, session, results)
         texts = [results.get(i, "") for i in range(total)]
+        # 彩页去重（纯字符串后处理）：插图章里删掉正文已出现的图，避免重复内嵌
+        texts = dedup_illustration_images(texts, catalog)
         # 正文全部抓完后，并发预下载全部插图到缓存：渲染阶段 get_image 只读
         # 缓存、不发网络、不受 6 秒图片限流，进度条 40% 后可瞬间完成。
         self._prefetch_images(texts)
