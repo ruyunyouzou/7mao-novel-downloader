@@ -316,7 +316,7 @@ def test_queue_defaults_to_best_strategy(qapp, tmp_path):
         assert ctrl.mode == "rage", "哔哩任务默认应用最优 rage 策略"
         assert ctrl.enabled is True
         assert ctrl.gap == 4.0, "下载前保持原速，真正下载时由探测决定"
-        assert ctrl.probe_gaps() == (1.0, 0.6, 0.5), "走激进探测梯度"
+        assert ctrl.probe_gaps() == (1.0, 0.5, 0.25, 0.15), "走激进探测梯度"
         assert view._controller_for(tid, task) is ctrl, "同一任务复用同一控制器"
 
         # 非哔哩任务：_start_task 不传控制器，_is_bili_task 为假
@@ -400,28 +400,31 @@ def test_plugin_skips_probe_for_short_chapter_range(monkeypatch):
 # ------------------------------------------------------------------ 狂暴模式
 
 def test_rage_mode_gap_and_probe_gaps():
-    """狂暴档：下限 0.5s（实测并发安全）、探测梯度更激进、下载中立即套下限。"""
+    """狂暴档：下限 RAGE_GAP（实测站点宽松）、探测梯度更激进、下载中立即套下限。"""
     from gui.bili_core import speedup as S
     c = S.BiliSpeedController()
     c.set_mode(S.MODE_RAGE)           # 下载前
     assert c.mode == S.MODE_RAGE and c.gap == S.DEFAULT_GAP
-    assert c.probe_gaps() == (1.0, 0.6, 0.5)
+    assert c.probe_gaps() == (1.0, 0.5, 0.25, 0.15)
     c.set_mode(S.MODE_RAGE, immediate=True)  # 下载中
-    assert c.gap == S.RAGE_GAP == 0.5
+    assert c.gap == S.RAGE_GAP
+    assert S.RAGE_GAP < 0.5, "站点频控宽松，狂暴下限应低于旧值 0.5"
     assert c.enabled is True
 
 
 def test_rage_probe_uses_aggressive_gaps(monkeypatch):
-    """狂暴档探测返回值被夹在 [0.5, 4.0]，可到 0.5s。"""
+    """狂暴档探测返回值被夹在 [RAGE_GAP, 4.0]。"""
     from gui.bili_core import speedup as S
     c = S.BiliSpeedController()
     c.set_mode(S.MODE_RAGE)
-    assert c.probe_and_enable(lambda: 0.2) == S.RAGE_GAP
-    assert c.gap == 0.5
-    # 越界（过小）同样夹到下限，不会更激进
+    # 探测值 > 下限：原样保留（宽松环境可跑到实测安全值）
+    assert c.probe_and_enable(lambda: 0.2) == 0.2
+    assert c.gap == 0.2
+    # 越界（过小）夹到下限，不会更激进
     c2 = S.BiliSpeedController()
     c2.set_mode(S.MODE_RAGE)
     assert c2.probe_and_enable(lambda: 0.01) == S.RAGE_GAP
+    assert c2.gap == S.RAGE_GAP
 
 
 def test_rage_429_falls_back_safe():
@@ -429,7 +432,7 @@ def test_rage_429_falls_back_safe():
     from gui.bili_core import speedup as S
     c = S.BiliSpeedController()
     c.set_mode(S.MODE_RAGE, immediate=True)
-    assert c.gap == 0.5
+    assert c.gap == S.RAGE_GAP
     c.on_429()
     assert c.gap == S.DEFAULT_GAP == 4.0, "狂暴模式撞 429 也必须回退原速"
 

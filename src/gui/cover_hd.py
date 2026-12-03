@@ -137,23 +137,26 @@ def set_configured_target(value) -> int:
 
 
 def _resize_to_target(path: str, target_long_edge: int) -> str:
-    """把 AI 结果按长边缩放到 2K/4K，并做轻度锐化。
+    """把 AI 结果按长边缩放到 2K/4K，仅用 Lanczos 插值，不做锐化。
 
-    注意：这是输出尺寸放大，不会凭空产生原图不存在的细节；真正的细节来自
-    前面的 Real-ESRGAN 推理。锐化只补偿缩放带来的柔化，不做重手处理。
+    关键约束（微信读书书架封面发糊修复）：阅读器书架把封面大幅降采样成
+    小缩略图时，原图里的高频伪影会混叠成灰雾，看起来比小图更糊。因此
+    2K/4K 输出必须是「平滑的高分辨率」，不能叠加 UnsharpMask 这类锐化，
+    也不能用二次 AI 脑补纹理——那些高频在放大看时像细节，缩略图里就是糊。
+    真正的细节来自前面唯一的 Real-ESRGAN 推理，这里只负责放大到目标尺寸。
     """
     target = normalize_target(target_long_edge)
     if not target or not path or not os.path.isfile(path):
         return path
     try:
-        from PIL import Image, ImageFilter
+        from PIL import Image
         with Image.open(path) as im:
             w, h = im.size
             long_edge = max(w, h)
             if long_edge <= 0:
                 return path
-            # 二次 AI 后的 16x 往往超过 2K/4K 目标，需要缩回去；只有完全
-            # 相等才跳过缩放，避免无意义的重编码。
+            # 4x AI 结果（长边约 1200）放大到 2K/4K；只有完全相等才跳过，
+            # 避免无意义的重编码。
             if long_edge == target:
                 return path
             scale = target / float(long_edge)
@@ -161,8 +164,6 @@ def _resize_to_target(path: str, target_long_edge: int) -> str:
                     max(1, int(round(h * scale))))
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
             out = im.convert("RGB").resize(size, resample)
-            out = out.filter(ImageFilter.UnsharpMask(
-                radius=1.2, percent=90, threshold=3))
             out.save(path, format="PNG")
             return path
     except Exception:  # noqa: BLE001
@@ -460,8 +461,10 @@ def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
     - target_long_edge: 0=仅 4x；2048=2K；3840=4K（按长边）。None=读持久化设置
     - 失败（无 exe / 无 Vulkan / 进程异常）一律返回空串，不抛异常。
 
-    2K/4K 流程：先 4x AI（TTA）；若 4x 结果长边仍小于目标，再跑一次 4x AI，
-    最后 Lanczos + 轻度锐化缩放到目标长边。尺寸更大，但不会凭空生成细节。
+    2K/4K 流程：只跑一次 4x AI（TTA），再 Lanczos 放大到目标长边，不锐化。
+    曾试过「二次 AI 脑补 + 90% 锐化」，放大看很锐，但高分辨率图被微信读书
+    等阅读器降采样成书架缩略图时，高频伪影混叠成灰雾、反而更糊。现改为
+    单次 AI 的平滑高分辨率，兼顾放大清晰度与缩略图观感，速度还快一倍。
     """
     if not src_path or not os.path.isfile(src_path):
         return ""
@@ -473,19 +476,12 @@ def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
     base, ext = os.path.splitext(out_path)
     ext = ext or ".png"
     tmp1 = base + "_esrgan1.png"
-    tmp2 = base + "_esrgan2.png"
     try:
         if not _run_esrgan(src_path, tmp1, model, tta=True):
             return ""
         final = tmp1
-        w, h = image_size(tmp1)
-        if target and max(w, h) and max(w, h) < target:
-            # 4x 还不够到 2K/4K：再跑一次 4x（总 16x），再由 _resize_to_target
-            # 缩放到目标长边；二次 AI 比单纯插值更能保住线条细节。
-            if not _run_esrgan(tmp1, tmp2, model, tta=True):
-                final = tmp1
-            else:
-                final = tmp2
+        # 单次 4x AI 后 Lanczos 放大到目标长边，不再跑第二次 AI，也不锐化。
+        # 二次 AI + 强锐化会产生大量高频伪影，缩略图降采样时混叠成灰雾。
         if target:
             final = _resize_to_target(final, target)
         if final != out_path:
@@ -498,12 +494,11 @@ def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
     except Exception:  # noqa: BLE001
         return ""
     finally:
-        for tmp in (tmp1, tmp2):
-            try:
-                if tmp != out_path and os.path.isfile(tmp):
-                    os.remove(tmp)
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            if tmp1 != out_path and os.path.isfile(tmp1):
+                os.remove(tmp1)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def supported() -> bool:

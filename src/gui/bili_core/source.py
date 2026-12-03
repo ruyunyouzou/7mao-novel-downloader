@@ -43,6 +43,12 @@ _SITE_CANDIDATES = (
 _SITE = _SITE_CANDIDATES[0]
 _SITE_ALT = _SITE_CANDIDATES[1]  # 兼容旧代码引用
 _CANDIDATE_HOSTS = frozenset(urlsplit(s).netloc for s in _SITE_CANDIDATES)
+
+# 正文并发上限。真实站点压测（2026-12-03）：并发 6 持续 36 请求零 429、
+# 5.9 req/s；并发 8~16 因服务端响应变慢收益递减。取 8 作为上限，配合
+# 预约式限流器的 gap 自适应——宽松环境多请求并行重叠，严格环境由 gap 收口。
+# 保留常量便于测试注入 / 后续按实机反馈微调。
+_TEXT_WORKERS = 8
 _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 # 借鉴番茄内核的 UA 轮换：并发预取时每线程用不同 UA 错开，降低被识别为
@@ -603,11 +609,24 @@ class BiliBookSource(BookSource):
         return sum(1 for u in urls if re.search(r"readpai\.com/.+\.(?:jpg|jpeg|png|webp)", u, re.I))
 
     def _page_is_healthy(self, html: str) -> bool:
-        """页面健康判据：无错误提示；且若为插图章则必须真的有图。"""
-        if self._has_site_error(html):
-            return False
+        """页面健康判据：只有「插图章无图」这种真坏响应才判不健康。
+
+        2026-12-03 实测纠错：站点正文页尾**固定**带「（內容加載失敗！請刷新或
+        更換瀏覽器）」占位提示——抽 12 章正文全部完整（495~498 字），其中 11 章
+        都带这句话，连续 3 次请求同一页返回完全一致。它不是随机坏响应，而是
+        分页/页尾的固定文案，正文清洗层（restore.strip_site_error）会去掉它。
+
+        旧判据 ``_has_site_error`` 把它当坏响应：对 11/12 的正常页触发
+        1+1.5+…+8≈30 秒的分页重试，是下载慢的真正根因。真正的坏响应信号是
+        「插图章却一张图都没有」（用户明确要求插图页必须有图），保留该校验；
+        正文被清空/截断的情况由后续 ``_restore_page`` 产出空文本、补抓逻辑兜底。
+
+        本方法不再用 ``_has_site_error`` 作为坏响应依据；该静态函数保留仅为
+        兼容旧测试/诊断调用。
+        """
+        # 插图章强制要有图（用户明确要求插图页必须有图）
         if self._is_illustration_chapter(html) and self._count_illustrations(html) == 0:
-            return False  # 插图章却一张图都没拿到 → 概率坏响应，继续重试
+            return False
         return True
 
     def _get_page_html(self, session: requests.Session, url: str,
@@ -831,7 +850,7 @@ class BiliBookSource(BookSource):
                 done_count[0] += 1
                 done_report(done_count[0])
         else:
-            workers = min(4, max(1, len(pending)))  # 保守并发，配合 15/min 限流
+            workers = min(_TEXT_WORKERS, max(1, len(pending)))  # 并发上限见常量说明
 
             def grab_one(i):
                 # 在工作线程内解析线程专属 Session（番茄方案）：复用连接 +
