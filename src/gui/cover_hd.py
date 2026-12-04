@@ -136,14 +136,15 @@ def set_configured_target(value) -> int:
     return target
 
 
-def _resize_to_target(path: str, target_long_edge: int) -> str:
-    """把 AI 结果按长边缩放到 2K/4K，仅用 Lanczos 插值，不做锐化。
+def _resize_to_target(path: str, target_long_edge: int,
+                      sharpen: bool = False) -> str:
+    """把 AI 结果按长边缩放到 2K/4K。
 
-    关键约束（微信读书书架封面发糊修复）：阅读器书架把封面大幅降采样成
-    小缩略图时，原图里的高频伪影会混叠成灰雾，看起来比小图更糊。因此
-    2K/4K 输出必须是「平滑的高分辨率」，不能叠加 UnsharpMask 这类锐化，
-    也不能用二次 AI 脑补纹理——那些高频在放大看时像细节，缩略图里就是糊。
-    真正的细节来自前面唯一的 Real-ESRGAN 推理，这里只负责放大到目标尺寸。
+    默认（普通清晰化）：只用 Lanczos，不做锐化。阅读器书架把封面大幅降采样
+    成小缩略图时，高频伪影会混叠成灰雾，所以默认输出必须平滑。
+
+    ``sharpen=True`` 仅供「强制 AI 清晰化」使用，恢复第一版算法里的
+    UnsharpMask 轻度锐化；这是用户主动要求“更锐利”的显式通道。
     """
     target = normalize_target(target_long_edge)
     if not target or not path or not os.path.isfile(path):
@@ -164,6 +165,10 @@ def _resize_to_target(path: str, target_long_edge: int) -> str:
                     max(1, int(round(h * scale))))
             resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
             out = im.convert("RGB").resize(size, resample)
+            if sharpen:
+                from PIL import ImageFilter
+                out = out.filter(ImageFilter.UnsharpMask(
+                    radius=1.2, percent=90, threshold=3))
             out.save(path, format="PNG")
             return path
     except Exception:  # noqa: BLE001
@@ -452,19 +457,19 @@ def _run_esrgan(src_path: str, out_path: str, model: str,
 def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
             model: str = MODEL_DEFAULT,
             target_long_edge: Optional[int] = None,
-            progress_cb: Optional[Callable[[int], None]] = None) -> str:
+            progress_cb: Optional[Callable[[int], None]] = None,
+            legacy_force: bool = False) -> str:
     """用 Real-ESRGAN 把图片超分放大。返回输出路径；失败返回空串。
 
     - src_path: 源图（本地文件）
     - out_path: 输出路径，缺省为源图同目录 _hd.png
     - scale: 兼容旧参数；ncnn-vulkan 的 2x/3x 有裁切风险，固定用 4x 推理
     - target_long_edge: 0=仅 4x；2048=2K；3840=4K（按长边）。None=读持久化设置
+    - progress_cb: 进度回调
+    - legacy_force: 仅供「强制 AI 清晰化」使用。True 时恢复第一版算法：
+      4x AI 不够目标尺寸时再跑一次 4x AI，最后 Lanczos + UnsharpMask 锐化。
+      普通清晰化保持当前单次 AI + Lanczos（不锐化）的平滑流程。
     - 失败（无 exe / 无 Vulkan / 进程异常）一律返回空串，不抛异常。
-
-    2K/4K 流程：只跑一次 4x AI（TTA），再 Lanczos 放大到目标长边，不锐化。
-    曾试过「二次 AI 脑补 + 90% 锐化」，放大看很锐，但高分辨率图被微信读书
-    等阅读器降采样成书架缩略图时，高频伪影混叠成灰雾、反而更糊。现改为
-    单次 AI 的平滑高分辨率，兼顾放大清晰度与缩略图观感，速度还快一倍。
     """
     if not src_path or not os.path.isfile(src_path):
         return ""
@@ -476,14 +481,22 @@ def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
     base, ext = os.path.splitext(out_path)
     ext = ext or ".png"
     tmp1 = base + "_esrgan1.png"
+    tmp2 = base + "_esrgan2.png"
     try:
         if not _run_esrgan(src_path, tmp1, model, tta=True):
             return ""
         final = tmp1
-        # 单次 4x AI 后 Lanczos 放大到目标长边，不再跑第二次 AI，也不锐化。
-        # 二次 AI + 强锐化会产生大量高频伪影，缩略图降采样时混叠成灰雾。
+        # 普通清晰化：单次 4x AI + Lanczos，不做二次 AI、不锐化。
+        # 强制 AI 清晰化：恢复第一版——4x 不够目标尺寸时再跑一次 4x AI，
+        # 再由 _resize_to_target(sharpen=True) 做 Lanczos + UnsharpMask。
+        if legacy_force and target:
+            w, h = image_size(tmp1)
+            if max(w, h) and max(w, h) < target:
+                if _run_esrgan(tmp1, tmp2, model, tta=True):
+                    final = tmp2
         if target:
-            final = _resize_to_target(final, target)
+            final = _resize_to_target(
+                final, target, sharpen=bool(legacy_force))
         if final != out_path:
             shutil.copyfile(final, out_path)
         if progress_cb:
@@ -494,11 +507,12 @@ def upscale(src_path: str, out_path: str = "", scale: int = AI_SCALE,
     except Exception:  # noqa: BLE001
         return ""
     finally:
-        try:
-            if tmp1 != out_path and os.path.isfile(tmp1):
-                os.remove(tmp1)
-        except Exception:  # noqa: BLE001
-            pass
+        for tmp in (tmp1, tmp2):
+            try:
+                if tmp != out_path and os.path.isfile(tmp):
+                    os.remove(tmp)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def supported() -> bool:

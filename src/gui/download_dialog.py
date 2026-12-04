@@ -205,7 +205,8 @@ class _BookCoverEnhanceWorker(QThread):
             self.status.emit("正在 AI 清晰化本书封面…")
             out = cover_hd.upscale(
                 src, target_long_edge=self.target_long_edge,
-                progress_cb=lambda p: self.progress.emit(p))
+                progress_cb=lambda p: self.progress.emit(p),
+                legacy_force=self.force)
             if out and os.path.isfile(out):
                 self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
             else:
@@ -253,7 +254,8 @@ class _UserCoverEnhanceWorker(QThread):
             self.status.emit("正在 AI 清晰化导入的图片…")
             out = cover_hd.upscale(
                 src, target_long_edge=self.target_long_edge,
-                progress_cb=lambda p: self.progress.emit(p))
+                progress_cb=lambda p: self.progress.emit(p),
+                legacy_force=self.force)
             if out and os.path.isfile(out):
                 self.done.emit(out, "已清晰化，将用作本次封面")
             else:
@@ -304,7 +306,8 @@ class _BookCoverFetchEnhanceWorker(QThread):
             self.status.emit("正在 AI 清晰化本书封面…")
             out = cover_hd.upscale(
                 src, target_long_edge=self.target_long_edge,
-                progress_cb=lambda p: self.progress.emit(p))
+                progress_cb=lambda p: self.progress.emit(p),
+                legacy_force=self.force)
             if out and os.path.isfile(out):
                 self.done.emit(out, "本书封面已清晰化，将用作本次 EPUB 封面")
             else:

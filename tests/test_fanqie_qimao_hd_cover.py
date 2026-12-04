@@ -419,6 +419,7 @@ def test_force_upscale_overrides_hd_skip(qapp, tmp_path, monkeypatch):
     def fake_upscale(path, out_path="", **kw):
         called["n"] += 1
         called["force"] = kw.get("force")
+        called["legacy_force"] = kw.get("legacy_force")
         return big
 
     monkeypatch.setattr(chd, "upscale", fake_upscale)
@@ -439,6 +440,7 @@ def test_force_upscale_overrides_hd_skip(qapp, tmp_path, monkeypatch):
     w2.run()
     assert box2.get("path") == big
     assert called["n"] == 1
+    assert called["legacy_force"] is True, "强制清晰化必须走第一版 AI 算法"
 
 
 def test_force_buttons_trigger_force_true(qapp, monkeypatch):
@@ -447,14 +449,18 @@ def test_force_buttons_trigger_force_true(qapp, monkeypatch):
 
     monkeypatch.setattr(dd.DownloadDialog, "_start_hero_cover",
                         lambda self, *a, **k: None, raising=False)
-    # (书源, 按钮属性, 被触发的方法名)
+    # (书源, 按钮属性, 被触发的方法名, 构造参数)
     cases = (
-        ("wenku8", "hd_force_btn", "_hd_enhance_current"),
-        ("fanqie", "fanqie_hd_force_btn", "_fanqie_upscale_imported"),
-        ("qimao", "qimao_hd_force_btn", "_qimao_hd_enhance_book"),
+        ("wenku8", "hd_force_btn", "_hd_enhance_current", {}),
+        ("bilinovel", "hd_force_btn", "_hd_enhance_current", {}),
+        ("fanqie", "fanqie_hd_force_btn", "_fanqie_upscale_imported", {}),
+        ("qimao", "qimao_hd_force_btn", "_qimao_hd_enhance_book", {}),
+        ("gui_rule", "gui_rule_hd_force_btn", "_gui_rule_upscale_cover",
+         {"allow_cover": True}),
     )
-    for source, btn_attr, method in cases:
-        dlg = dd.DownloadDialog({"source": source, "id": "1", "title": "测试"})
+    for source, btn_attr, method, kwargs in cases:
+        dlg = dd.DownloadDialog(
+            {"source": source, "id": "1", "title": "测试"}, **kwargs)
         calls = {}
         monkeypatch.setattr(
             dlg, method,

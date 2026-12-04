@@ -94,6 +94,41 @@ def test_upscale_4k_resizes_to_long_edge_3840(tmp_path, monkeypatch):
         assert im.size == (1920, 3840)
 
 
+def test_upscale_force_legacy_uses_two_ai_passes_and_sharpen(tmp_path, monkeypatch):
+    """强制 AI 清晰化恢复第一版：二次 4x AI + Lanczos + UnsharpMask。"""
+    from PIL import ImageFilter
+
+    src = _save(str(tmp_path / "src.jpg"), (100, 200))
+    out = str(tmp_path / "out.png")
+    calls = []
+
+    def fake_run(s, o, model, tta=True):
+        calls.append((s, o, tta))
+        # 第一次 4x -> 400x800，仍小于 2K；第二次 4x -> 800x1600。
+        _save(o, (400, 800) if len(calls) == 1 else (800, 1600))
+        return True
+
+    sharpened = []
+    original_unsharp = ImageFilter.UnsharpMask
+
+    def spy_unsharp(*args, **kwargs):
+        sharpened.append((args, kwargs))
+        return original_unsharp(*args, **kwargs)
+
+    monkeypatch.setattr(chd, "ensure_tool", lambda cb=None: True)
+    monkeypatch.setattr(chd, "_run_esrgan", fake_run)
+    monkeypatch.setattr(ImageFilter, "UnsharpMask", spy_unsharp)
+
+    got = chd.upscale(src, out, target_long_edge=2048, legacy_force=True)
+    assert got == out
+    assert len(calls) == 2, "强制清晰化必须恢复第一版的二次 AI"
+    assert calls[1][0].endswith("_esrgan1.png"), "第二次 AI 的输入应是第一次 AI 输出"
+    assert sharpened, "强制清晰化必须恢复第一版的 UnsharpMask"
+    assert sharpened[0][1].get("percent") == 90
+    with Image.open(out) as im:
+        assert im.size == (1024, 2048)
+
+
 def test_resize_to_target_does_not_sharpen(tmp_path):
     """_resize_to_target 只做 Lanczos 放大，不做 UnsharpMask 锐化。
 
