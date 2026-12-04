@@ -448,3 +448,67 @@ def test_resolve_save_dir_gui_rule() -> None:
 
     assert MainWindow.resolve_save_dir(Fake(), "gui_rule") == "/d/gui_rule"
     assert MainWindow.resolve_save_dir(Fake(), "qimao") == "/d/qimao"
+
+
+# ---------------------------------------------------------------- 封面超分与预览
+def test_gui_rule_cover_group_has_preview_and_hd(tmp_path: Path) -> None:
+    """GUI规则封面分组：选图后展示预览 + AI 清晰化/档位/强制按钮齐全。"""
+    from PySide6.QtGui import QPixmap
+    from PIL import Image, ImageDraw
+
+    from gui.download_dialog import DownloadDialog
+
+    cover = tmp_path / "cover.png"
+    im = Image.new("RGB", (120, 160), (30, 40, 80))
+    ImageDraw.Draw(im).ellipse([30, 40, 90, 100], fill=(200, 100, 120))
+    im.save(cover)
+
+    dlg = DownloadDialog({"title": "t", "source": "gui_rule"},
+                         fmt="epub", fixed_fmt="epub", allow_cover=True)
+    try:
+        assert hasattr(dlg, "cover_preview")
+        assert hasattr(dlg, "btn_cover_upscale")
+        assert hasattr(dlg, "gui_rule_hd_target_combo")
+        assert hasattr(dlg, "gui_rule_hd_force_btn")
+        assert not dlg.btn_cover_upscale.isEnabled()  # 未选图时禁用
+
+        # 模拟选图后的联动（不弹文件框）
+        dlg._cover_path = str(cover)
+        dlg.cover_path_edit.setText(str(cover))
+        dlg.btn_cover_upscale.setEnabled(True)
+        dlg._refresh_cover_preview_gui_rule()
+        assert isinstance(dlg.cover_preview.pixmap(), QPixmap)
+        assert not dlg.cover_preview.pixmap().isNull(), "封面预览未显示"
+        assert dlg.btn_cover_upscale.isEnabled()
+
+        # 清除后回到占位、按钮禁用
+        dlg._clear_cover()
+        assert not dlg.btn_cover_upscale.isEnabled()
+        assert dlg.cover_preview.text()
+        assert "cover_path" not in dlg.options()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_hd_target_sync_includes_gui_rule() -> None:
+    """GUI规则档位下拉纳入全局档位配置（与番茄/文库8共用同一设置）。"""
+    from gui import cover_hd as chd
+    from gui.download_dialog import DownloadDialog
+
+    dlg = DownloadDialog({"title": "t", "source": "gui_rule"},
+                         fmt="epub", fixed_fmt="epub", allow_cover=True)
+    try:
+        combo = dlg.gui_rule_hd_target_combo
+        assert combo.count() >= 3
+        original = chd.configured_target()
+        try:
+            idx = combo.findData(chd.TARGET_2K)
+            assert idx >= 0
+            combo.setCurrentIndex(idx)
+            assert chd.configured_target() == chd.TARGET_2K
+        finally:
+            chd.set_configured_target(original)
+    finally:
+        dlg.close()
+        dlg.deleteLater()

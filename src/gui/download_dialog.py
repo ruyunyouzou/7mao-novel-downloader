@@ -820,20 +820,60 @@ class DownloadDialog(QDialog):
         # 本次重建使用的 EPUB 封面：仅 GUI规则页开放（allow_cover），
         # 其它内核的对话框完全不显示这一行，options 也不多出字段。
         self._cover_path = ""
+        self._gui_rule_cover_worker = None
         if allow_cover:
-            row_cover = QHBoxLayout()
-            row_cover.addWidget(QLabel(tr("dlg.cover_image")))
+            cover_grp = QGroupBox(tr("dlg.cover_group"))
+            c_lay = QVBoxLayout(cover_grp)
+            c_lay.setSpacing(8)
+            c_hint = QLabel(tr("dlg.cover_hint"))
+            c_hint.setWordWrap(True)
+            c_hint.setStyleSheet("color: #888;")
+            c_lay.addWidget(c_hint)
+
+            # 选图 + AI 清晰化（与番茄同一套 _UserCoverEnhanceWorker）
+            row_pick = QHBoxLayout()
+            self.btn_choose_cover = QPushButton(tr("dlg.cover_choose"))
+            self.btn_choose_cover.clicked.connect(self._choose_cover)
+            row_pick.addWidget(self.btn_choose_cover)
+            self.btn_cover_upscale = QPushButton(tr("dlg.hd_upscale_imported"))
+            self.btn_cover_upscale.setProperty("accent", "true")
+            self.btn_cover_upscale.setToolTip(tr("dlg.hd_upscale_imported_tip"))
+            self.btn_cover_upscale.clicked.connect(self._gui_rule_upscale_cover)
+            self.btn_cover_upscale.setEnabled(False)
+            row_pick.addWidget(self.btn_cover_upscale)
+            row_pick.addStretch(1)
+            c_lay.addLayout(row_pick)
+
+            self._add_hd_target_selector(c_lay, "gui_rule_hd_target_combo")
+            self._add_hd_force_button(
+                c_lay, "gui_rule_hd_force_btn",
+                lambda: self._gui_rule_upscale_cover(force=True))
+
+            # 状态 / 进度与路径（只读）
+            self.cover_hd_status = QLabel("")
+            self.cover_hd_status.setWordWrap(True)
+            self.cover_hd_status.setStyleSheet("color: #4da3ff; font-size: 11px;")
+            c_lay.addWidget(self.cover_hd_status)
             self.cover_path_edit = QLineEdit()
             self.cover_path_edit.setReadOnly(True)
             self.cover_path_edit.setPlaceholderText(tr("dlg.cover_placeholder"))
-            row_cover.addWidget(self.cover_path_edit, 1)
-            self.btn_choose_cover = QPushButton(tr("dlg.cover_choose"))
-            self.btn_choose_cover.clicked.connect(self._choose_cover)
-            row_cover.addWidget(self.btn_choose_cover)
+            c_lay.addWidget(self.cover_path_edit)
+
+            # 封面展示页：选完/超分完立刻看到实际将用到的封面
+            self.cover_preview = QLabel(tr("dlg.official_cover_none"))
+            self.cover_preview.setObjectName("guiRuleCoverPreview")
+            self.cover_preview.setAlignment(Qt.AlignCenter)
+            self.cover_preview.setWordWrap(True)
+            self.cover_preview.setFixedHeight(180)
+            self.cover_preview.setStyleSheet(
+                "border: 1px solid #555; border-radius: 6px; "
+                "background: #222; color: #888;")
+            c_lay.addWidget(self.cover_preview)
+
             self.btn_clear_cover = QPushButton(tr("dlg.cover_clear"))
             self.btn_clear_cover.clicked.connect(self._clear_cover)
-            row_cover.addWidget(self.btn_clear_cover)
-            epub_lay.addLayout(row_cover)
+            c_lay.addWidget(self.btn_clear_cover)
+            epub_lay.addWidget(cover_grp)
 
         # 章名字体
         row_ch_font = QHBoxLayout()
@@ -1187,18 +1227,19 @@ class DownloadDialog(QDialog):
                     sig.disconnect()
                 except (RuntimeError, TypeError):  # noqa: BLE001
                     pass
-        hd_worker = getattr(self, "_hd_worker", None)
-        self._hd_worker = None
-        if hd_worker is not None:
-            for sig in (getattr(hd_worker, "done", None),
-                        getattr(hd_worker, "status", None),
-                        getattr(hd_worker, "progress", None)):
-                if sig is None:
-                    continue
-                try:
-                    sig.disconnect()
-                except (RuntimeError, TypeError):  # noqa: BLE001
-                    pass
+        for worker_attr in ("_hd_worker", "_gui_rule_cover_worker"):
+            hd_worker = getattr(self, worker_attr, None)
+            setattr(self, worker_attr, None)
+            if hd_worker is not None:
+                for sig in (getattr(hd_worker, "done", None),
+                            getattr(hd_worker, "status", None),
+                            getattr(hd_worker, "progress", None)):
+                    if sig is None:
+                        continue
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):  # noqa: BLE001
+                        pass
         worker = getattr(self, "_volume_worker", None)
         self._volume_worker = None
         if worker is not None:
@@ -1296,22 +1337,102 @@ class DownloadDialog(QDialog):
         self.tail_mode_combo.setEnabled(on)
         self.tail_fixed_combo.setEnabled(on and fixed)
 
+    def _set_cover_status(self, text: str) -> None:
+        if getattr(self, "cover_hd_status", None) is not None:
+            self.cover_hd_status.setText(text)
+
+    def _refresh_cover_preview_gui_rule(self) -> None:
+        """GUI规则封面展示页：显示本次将实际用到的那张图。"""
+        preview = getattr(self, "cover_preview", None)
+        if preview is None:
+            return
+        path = self._cover_path
+        if path and os.path.isfile(path):
+            pixmap = QPixmap(path)
+            if not pixmap.isNull():
+                scaled = pixmap.scaled(
+                    max(80, preview.width() - 8), 172,
+                    Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                preview.setPixmap(scaled)
+                return
+        preview.setText(tr("dlg.official_cover_none"))
+
     def _choose_cover(self) -> None:
-        """GUI规则：本次重建改用指定的本地图片作 EPUB 封面。"""
+        """GUI规则：本次重建改用指定的本地图片作 EPUB 封面（选完即预览）。"""
         from . import filedialogs as _fd
         path = _fd.open_file(
             self, tr("dlg.cover_choose"), "",
             "图片文件 (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;所有文件 (*.*)",
         )
-        if path:
-            self._cover_path = str(path)
-            if hasattr(self, "cover_path_edit"):
-                self.cover_path_edit.setText(self._cover_path)
+        if not path:
+            return
+        self._cover_path = str(path)
+        if hasattr(self, "cover_path_edit"):
+            self.cover_path_edit.setText(self._cover_path)
+        if hasattr(self, "btn_cover_upscale"):
+            self.btn_cover_upscale.setEnabled(True)
+        self._set_cover_status("")
+        self._refresh_cover_preview_gui_rule()
 
     def _clear_cover(self) -> None:
         self._cover_path = ""
         if hasattr(self, "cover_path_edit"):
             self.cover_path_edit.clear()
+        if hasattr(self, "btn_cover_upscale"):
+            self.btn_cover_upscale.setEnabled(False)
+        self._set_cover_status("")
+        self._refresh_cover_preview_gui_rule()
+
+    def _gui_rule_upscale_cover(self, force: bool = False) -> None:
+        """把用户为 GUI规则导入的封面图做 AI 超分，结果替换本次封面。"""
+        from . import cover_hd as _chd
+        src = self._cover_path
+        if not (src and os.path.isfile(src)):
+            self._set_cover_status(tr("dlg.hd_need_import"))
+            return
+        if not _chd.supported():
+            self._set_cover_status(tr("dlg.hd_unsupported"))
+            return
+
+        self._set_cover_status(tr("dlg.hd_enhancing"))
+        worker = _UserCoverEnhanceWorker(
+            src, target_long_edge=self._current_hd_target(), force=bool(force))
+        old = getattr(self, "_gui_rule_cover_worker", None)
+        if old is not None:
+            for sig in (getattr(old, "done", None), getattr(old, "status", None),
+                        getattr(old, "progress", None)):
+                if sig is not None:
+                    try:
+                        sig.disconnect()
+                    except (RuntimeError, TypeError):  # noqa: BLE001
+                        pass
+        self._gui_rule_cover_worker = worker
+        # 完成标志：done 之后的进度信号不得再把「已完成」改回「正在清晰化」。
+        state = {"done": False}
+
+        def on_done(out: str, msg: str) -> None:
+            state["done"] = True
+            if out and os.path.isfile(out):
+                self._cover_path = out
+                if hasattr(self, "cover_path_edit"):
+                    self.cover_path_edit.setText(out)
+            self._set_cover_status(msg)
+            self._refresh_cover_preview_gui_rule()
+            if hasattr(self, "btn_cover_upscale"):
+                self.btn_cover_upscale.setEnabled(True)
+
+        def on_status(msg: str) -> None:
+            if not state["done"]:
+                self._set_cover_status(msg)
+
+        def on_progress(pct: int) -> None:
+            if not state["done"] and 0 <= pct < 100:
+                self._set_cover_status(tr("dlg.hd_enhancing") + f" {pct}%")
+
+        worker.done.connect(on_done)
+        worker.status.connect(on_status)
+        worker.progress.connect(on_progress)
+        worker.start()
 
     def _start_hero_cover(self, book: Dict[str, Any], title: str) -> None:
         """异步加载头图卡封面（与书卡封面通道一致）。
@@ -1572,7 +1693,7 @@ class DownloadDialog(QDialog):
             value = 0
         _chd.set_configured_target(value)
         for attr in ("hd_target_combo", "fanqie_hd_target_combo",
-                     "qimao_hd_target_combo"):
+                     "qimao_hd_target_combo", "gui_rule_hd_target_combo"):
             other = getattr(self, attr, None)
             if other is None or other is combo:
                 continue
@@ -1585,7 +1706,7 @@ class DownloadDialog(QDialog):
     def _current_hd_target(self) -> int:
         """本次清晰化使用的输出档位（长边像素，0 表示仅 4x）。"""
         for attr in ("fanqie_hd_target_combo", "qimao_hd_target_combo",
-                     "hd_target_combo"):
+                     "gui_rule_hd_target_combo", "hd_target_combo"):
             combo = getattr(self, attr, None)
             if combo is not None:
                 try:
