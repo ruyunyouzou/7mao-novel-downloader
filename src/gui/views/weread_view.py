@@ -263,10 +263,7 @@ class _RankBadge(QWidget):
 
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
-        try:
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        except AttributeError:  # 旧版 PySide6 兼容
-            p.setRenderHint(QPainter.Antialiasing)
+        render_quality.apply_painter(p)
         hot = self.rank <= 3
         color = WR_ORANGE_L if hot else WR_DIM
         nation = _BADGE_NATIONS[(self.rank - 1) % len(_BADGE_NATIONS)]
@@ -1354,20 +1351,27 @@ class UploadWorker(QThread):
         self.mobile_session = mobile_session
 
     def run(self) -> None:
-        uploader = WeReadUploader(self.cookie, mobile_session=self.mobile_session)
         results: List[Dict[str, Any]] = []
-        for i, path in enumerate(self.files):
-            base = int(i * 100 / max(len(self.files), 1))
-            self.message.emit(f"正在导入（{i + 1}/{len(self.files)}）：{os.path.basename(path)}")
+        try:
+            uploader = WeReadUploader(self.cookie, mobile_session=self.mobile_session)
+            for i, path in enumerate(self.files):
+                base = int(i * 100 / max(len(self.files), 1))
+                self.message.emit(
+                    f"正在导入（{i + 1}/{len(self.files)}）：{os.path.basename(path)}")
 
-            def cb(p, base=base, n=len(self.files)):
-                self.progress.emit(min(100, base + int(p / max(n, 1))))
+                def cb(p, base=base, n=len(self.files)):
+                    self.progress.emit(min(100, base + int(p / max(n, 1))))
 
-            r = uploader.upload(path, cb)
-            r["file"] = path
-            results.append(r)
-            self.progress.emit(int((i + 1) * 100 / max(len(self.files), 1)))
-        self.finished.emit(results)
+                r = uploader.upload(path, cb)
+                r["file"] = path
+                results.append(r)
+                self.progress.emit(int((i + 1) * 100 / max(len(self.files), 1)))
+        except Exception as exc:  # noqa: BLE001
+            # 线程体任何异常都要发 finished，否则导入按钮一直禁用、状态卡住
+            self.message.emit(f"导入中断：{exc}")
+            results.append({"success": False, "file": "", "message": f"导入中断：{exc}"})
+        finally:
+            self.finished.emit(results)
 
 
 # ------------------------------------------------------------------ 主视图

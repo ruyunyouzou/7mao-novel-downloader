@@ -155,6 +155,7 @@ class FlowGradientWidget(QWidget):
             pm = QPixmap(s, s)
             pm.fill(Qt.transparent)
             p = QPainter(pm)
+            render_quality.apply_painter(p)
             color = QColor(c)
             gradient = QRadialGradient(
                 QRectF(0, 0, s, s).center(), s / 2)

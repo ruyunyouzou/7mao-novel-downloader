@@ -25,6 +25,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QWidget
 
+from . import render_quality
+
 _DARK_BASE = "#17171f"
 _LIGHT_BASE = "#f7f7f8"
 
@@ -138,6 +140,7 @@ class AnimatedBackground(QWidget):
         if w <= 0 or h <= 0:
             return
         painter = QPainter(self)
+        render_quality.apply_painter(painter, smooth=True)
         painter.fillRect(self.rect(), self.base_color)
         self.draw(painter, w, h)
         painter.end()
@@ -219,6 +222,7 @@ class StarfieldBackground(AnimatedBackground):
             pm = QPixmap(size, size)
             pm.fill(Qt.transparent)
             p = QPainter(pm)
+            render_quality.apply_painter(p)
             grad = QRadialGradient(QPointF(size / 2, size / 2), size / 2)
             inner = QColor(color_hex); inner.setAlpha(peak)
             outer = QColor(color_hex); outer.setAlpha(0)
@@ -335,6 +339,7 @@ class ParticleBackground(AnimatedBackground):
             pm = QPixmap(s, s)
             pm.fill(Qt.transparent)
             p = QPainter(pm)
+            render_quality.apply_painter(p)
             grad = QRadialGradient(QPointF(s / 2, s / 2), s / 2)
             inner = QColor(c); inner.setAlpha(235)
             outer = QColor(c); outer.setAlpha(0)

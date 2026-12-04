@@ -18,11 +18,25 @@ from PySide6.QtWidgets import (
     QListWidgetItem, QFrame, QAbstractItemView,
 )
 
+from . import render_quality
 from .style import BG_CARD, BORDER, TEXT, TEXT_DIM, ACCENT, ACCENT_DARK, WARN
 
 # 换一批时若封面线程尚未结束，保留引用直到线程结束，
 # 避免销毁仍在运行的 QThread 导致进程崩溃。
 _orphan_loaders = set()
+
+#: 深浅两套「书」字占位图缓存。搜索结果换一批 / 换书源时卡片会整体重建，
+#: 占位图内容固定，没必要每张卡片都重新走一遍 QImage + QPainter 绘制。
+_PLACEHOLDER_COVERS: dict[tuple[bool, float], QPixmap] = {}
+
+
+def _tag_text(tags: str) -> str:
+    return "  ".join(f"[{t}]" for t in str(tags or "").split(",")[:6])
+
+
+def _intro_text(intro: str) -> str:
+    text = str(intro or "")
+    return text[:80] + ("…" if len(text) > 80 else "")
 
 
 def _release_loader(loader: "CoverLoader") -> None:
@@ -76,7 +90,9 @@ class CoverLoader(QThread):
                 img = QImage.fromData(raw) if raw else QImage()
                 if not img.isNull():
                     self.loaded.emit(self.app_aid, img)
-                return
+                    return
+                # App API 返回空/坏图时不能无条件 return：书源往往同时给了
+                # cover_url 直链，这里要继续往下走兜底通道，否则封面显示不出来。
             # 无 cover_aid 时走 cover URL。裸 requests.get 会被 img CDN 403
             #（返回 HTML 错误页）——这是全部书封面变占位图的根因。统一走
             # cover_helper 的智能入口（含官方大图 + 带头小图兜底）。
@@ -176,13 +192,12 @@ class BookCard(QFrame):
             f"color: {TEXT if self._dark else '#2a2a2a'}; font-size: 14px; font-weight: bold;")
         self.title_label.setWordWrap(True)
         head.addWidget(self.title_label, 1)
-        score = self.book.get("score", "")
-        self.score_label = None
-        if score:
-            self.score_label = QLabel(f"⭐ {score}")
-            self.score_label.setStyleSheet(
-                f"color: {WARN if self._dark else '#e65100'}; font-size: 12px;")
-            head.addWidget(self.score_label, 0, Qt.AlignRight)
+        score = str(self.book.get("score", "") or "")
+        self.score_label = QLabel(f"⭐ {score}" if score else "")
+        self.score_label.setVisible(bool(score))
+        self.score_label.setStyleSheet(
+            f"color: {WARN if self._dark else '#e65100'}; font-size: 12px;")
+        head.addWidget(self.score_label, 0, Qt.AlignRight)
         info.addLayout(head)
 
         # 状态 + 字数 + 作者
@@ -195,30 +210,29 @@ class BookCard(QFrame):
         info.addWidget(self.meta_label)
 
         # 标签
-        tags = self.book.get("tags", "")
-        self.tag_label = None
-        if tags:
-            tag_text = "  ".join(f"[{t}]" for t in str(tags).split(",")[:6])
-            self.tag_label = QLabel(tag_text)
-            self.tag_label.setStyleSheet(
-                f"color: {TEXT_DIM if self._dark else '#666666'}; font-size: 11px;")
-            self.tag_label.setWordWrap(True)
-            info.addWidget(self.tag_label)
+        tags = str(self.book.get("tags", "") or "")
+        self.tag_label = QLabel(_tag_text(tags))
+        self.tag_label.setVisible(bool(tags))
+        self.tag_label.setStyleSheet(
+            f"color: {TEXT_DIM if self._dark else '#666666'}; font-size: 11px;")
+        self.tag_label.setWordWrap(True)
+        info.addWidget(self.tag_label)
 
         # 简介
-        intro = self.book.get("intro", "")
-        self.intro_label = None
-        if intro:
-            self.intro_label = QLabel(str(intro)[:80] + ("…" if len(str(intro)) > 80 else ""))
-            self.intro_label.setStyleSheet(
-                f"color: {TEXT_DIM if self._dark else '#666666'}; font-size: 11px;")
-            self.intro_label.setWordWrap(True)
-            info.addWidget(self.intro_label)
+        intro = str(self.book.get("intro", "") or "")
+        self.intro_label = QLabel(_intro_text(intro))
+        self.intro_label.setVisible(bool(intro))
+        self.intro_label.setStyleSheet(
+            f"color: {TEXT_DIM if self._dark else '#666666'}; font-size: 11px;")
+        self.intro_label.setWordWrap(True)
+        info.addWidget(self.intro_label)
 
         layout.addLayout(info, 1)
 
-        # 异步加载封面：文库8 App API 结果用 cover_aid 走专用封面接口，
-        # 其他书源仍使用普通 HTTP 封面 URL。
+        self._bind_cover()
+
+    def _bind_cover(self) -> None:
+        """按当前 book 启动异步封面加载（构造与复用时共用）。"""
         cover_url = self.book.get("cover", "")
         cover_aid = str(self.book.get("cover_aid", "") or "").strip()
         # 文库8兜底：目录/网页结果可能只给 id 没有 cover_aid，按 aid 构造
@@ -234,28 +248,71 @@ class BookCard(QFrame):
             self._loader.loaded.connect(self._on_cover)
             self._loader.start()
 
+    def set_book(self, book: Dict[str, Any]) -> None:
+        """原地换一本书，供搜索换批 / 翻页复用卡片，避免整体销毁重建。"""
+        self.dispose()  # 先停掉上一本书的封面线程，防止旧图回灌
+        self.book = book
+        self._cover_img = None
+        title = str(book.get("title", "未知书名") or "未知书名")
+        self.title_label.setText(title)
+        self.title_label.setToolTip(title)
+        score = str(book.get("score", "") or "")
+        self.score_label.setText(f"⭐ {score}" if score else "")
+        self.score_label.setVisible(bool(score))
+        status = "已完结" if book.get("is_over") else "连载中"
+        self.meta_label.setText(
+            f"{status} · {book.get('words_num', '—')} · {book.get('author', '')}")
+        tags = str(book.get("tags", "") or "")
+        self.tag_label.setText(_tag_text(tags))
+        self.tag_label.setVisible(bool(tags))
+        intro = str(book.get("intro", "") or "")
+        self.intro_label.setText(_intro_text(intro))
+        self.intro_label.setVisible(bool(intro))
+        self._placeholder_cover()
+        self._bind_cover()
+
     def _set_cover_pixmap(self, img: QImage) -> None:
-        self.cover.setPixmap(
-            QPixmap.fromImage(img).scaled(
-                60, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation
-            )
-        )
+        W, H = render_quality.hidpi_pixels(60, 80)
+        mode = Qt.SmoothTransformation if render_quality.enabled() \
+            else Qt.FastTransformation
+        pm = QPixmap.fromImage(img).scaled(W, H, Qt.KeepAspectRatio, mode)
+        self.cover.setPixmap(render_quality.mark_hidpi(pm))
 
     def _placeholder_cover(self) -> None:
         if self._cover_img is not None and not self._cover_img.isNull():
             self._set_cover_pixmap(self._cover_img)
             return
-        img = QImage(60, 80, QImage.Format_RGB32)
-        img.fill(QColor("#3a3a3a" if self._dark else "#e8e8e8"))
-        p = QPainter(img)
-        p.setPen(QColor("#888888" if self._dark else "#aaaaaa"))
-        f = QFont("Microsoft YaHei", 20)
-        p.setFont(f)
-        p.drawText(img.rect(), Qt.AlignCenter, "书")
-        p.end()
-        self.cover.setPixmap(QPixmap.fromImage(img))
+        global _PLACEHOLDER_COVERS
+        dpr = render_quality.device_scale()
+        key = (self._dark, dpr)
+        pm = _PLACEHOLDER_COVERS.get(key)
+        if pm is None:
+            W, H = render_quality.hidpi_pixels(60, 80)
+            img = QImage(W, H, QImage.Format_RGB32)
+            img.fill(QColor("#3a3a3a" if self._dark else "#e8e8e8"))
+            p = QPainter(img)
+            render_quality.apply_painter(p, text=True)
+            p.setPen(QColor("#888888" if self._dark else "#aaaaaa"))
+            f = QFont("Microsoft YaHei", max(12, int(20 * dpr)))
+            p.setFont(f)
+            p.drawText(img.rect(), Qt.AlignCenter, "书")
+            p.end()
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(dpr)
+            _PLACEHOLDER_COVERS[key] = pm
+        self.cover.setPixmap(pm)
 
     def _on_cover(self, url: str, img: QImage) -> None:
+        # Qt 对已投递的 queued 信号，disconnect 不会撤销事件队列里的那一条。
+        # 换一批时卡片被复用，旧 loader 的迟到结果会把新书封面盖成上一本书的。
+        # sender() 精确识别来源，只接受当前 loader 的结果。
+        sender = self.sender()
+        if sender is not None:
+            if sender is not self._loader:
+                return
+        elif self._loader is None:
+            # 拿不到 sender 的极端情况下，至少别让已销毁卡片的图回灌
+            return
         if not img.isNull():
             self._cover_img = img
             self._set_cover_pixmap(img)
@@ -370,19 +427,38 @@ class BookCardList(QListWidget):
         self.setStyleSheet(self._base_style() + self._scrollbar_css())
 
     def set_books(self, books: List[Dict[str, Any]]) -> None:
-        # 先释放旧卡片的封面线程，再清空列表
-        for i in range(self.count()):
-            card = self.itemWidget(self.item(i))
-            if isinstance(card, BookCard):
-                card.dispose()
-        self.clear()
-        for book in books:
+        """换一批搜索结果：复用已有卡片，只更新内容。
+
+        原实现先 dispose 全部旧卡片再 clear + 新建 20 张，离屏实测约 31ms，
+        用户能明显感到「换一批 / 切书源」顿一下。卡片里的按钮、布局、样式
+        与 QSS 重解析都集中在构造阶段，复用后这些都省掉了。
+        """
+        n = len(books)
+        while self.count() < n:
             item = QListWidgetItem()
-            card = BookCard(book, self)
+            card = BookCard({}, self)
+            # 卡片默认按深色构造；浅色主题下搜索结果出来时必须继承列表当前
+            # 主题，否则新卡片文字/底色会残留深色（主题切换只刷新已有卡片）。
+            if not self._dark_theme:
+                card.refresh_theme(False)
             card.clicked.connect(lambda b: self.book_selected.emit(b))
-            item.setSizeHint(card.sizeHint())
             self.addItem(item)
             self.setItemWidget(item, card)
+        for i, book in enumerate(books):
+            item = self.item(i)
+            card = self.itemWidget(item)
+            item.setHidden(False)
+            if isinstance(card, BookCard):
+                card.set_book(book)
+                item.setSizeHint(card.sizeHint())
+        # 多余卡片隐藏并停封面线程，但不销毁：下次换批还能直接复用
+        for i in range(n, self.count()):
+            item = self.item(i)
+            if not item.isHidden():
+                item.setHidden(True)
+            card = self.itemWidget(item)
+            if isinstance(card, BookCard):
+                card.dispose()
 
     def refresh_theme(self, dark: bool) -> None:
         self._dark_theme = bool(dark)

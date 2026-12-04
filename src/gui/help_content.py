@@ -8,8 +8,13 @@
 from __future__ import annotations
 
 import os
+from typing import Optional
 
 from .resource_path import resource_path
+
+#: 说明书在运行期不会被改写，按 (路径, 修改时间, 大小) 缓存全文，
+#: 避免反复进出帮助页时重复读取整个 Markdown。
+_manual_cache: Optional[tuple] = None
 
 
 def manual_path() -> str:
@@ -26,11 +31,18 @@ def manual_path() -> str:
 
 def load_manual() -> str:
     """读取说明书全文。读取失败时返回兜底 Markdown。"""
+    global _manual_cache
     path = manual_path()
     if path:
         try:
+            st = os.stat(path)
+            sig = (path, st.st_mtime_ns, st.st_size)
+            if _manual_cache is not None and _manual_cache[0] == sig:
+                return _manual_cache[1]
             with open(path, "r", encoding="utf-8") as f:
-                return f.read()
+                text = f.read()
+            _manual_cache = (sig, text)
+            return text
         except OSError:
             pass
     return """# GUI-novel下载器使用说明

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from ..datastore import DataStore
 from .. import filedialogs as _fd
+from .. import render_quality
 from ..i18n import tr
 from ..style import accent_color, BG as _BG_DARK, BG_CARD as _CARD_DARK, BORDER as _LINE_DARK, TEXT as _TEXT_DARK, TEXT_DIM as _DIM_DARK, BG_INPUT as _INPUT_DARK
 from ..widgets import apply_nation_icon, nation_icon
@@ -149,7 +150,13 @@ class CalibreView(QWidget):
 
     def apply_colors(self) -> None:
         """跟随全局深浅主题与主题色重绘本页（主窗口切换主题时调用）。"""
-        self._dark = str(self.store.settings_get("theme_mode", "dark") or "dark") != "light"
+        # 主题权威状态在主窗口 _dark_theme（set_theme_mode 即时更新）；
+        # 只读 store 会在 persist=False 的临时切换场景与全局 QSS 不一致。
+        mw = self.window()
+        if mw is not None and hasattr(mw, "_dark_theme"):
+            self._dark = bool(mw._dark_theme)
+        else:
+            self._dark = str(self.store.settings_get("theme_mode", "dark") or "dark") != "light"
         self._accent = accent_color(str(self.store.settings_get("accent_color", "purple") or "purple"))
         self._palette = _palette(self._dark, self._accent)
         p = self._palette
@@ -712,10 +719,12 @@ class CalibreView(QWidget):
     def _refresh_cover(self, book: Optional[BookEntry] = None) -> None:
         """用书名首字生成渐变封面占位图。"""
         text = (book.title if book else tr("cb.title"))[:1] or "书"
-        w, h = 96, 132
+        s = render_quality.device_scale()
+        w, h = render_quality.hidpi_pixels(96, 132)
         pm = QPixmap(w, h)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
+        render_quality.apply_painter(p, text=True, smooth=True)
         grad = QLinearGradient(0, 0, w, h)
         c = QColor(self._accent)
         grad.setColorAt(0, c)
@@ -724,12 +733,12 @@ class CalibreView(QWidget):
         p.fillRect(pm.rect(), grad)
         p.setPen(QColor("#ffffff"))
         f = QFont()
-        f.setPointSize(40)
+        f.setPointSize(max(12, int(40 * s)))
         f.setBold(True)
         p.setFont(f)
         p.drawText(pm.rect(), Qt.AlignCenter, text)
         p.end()
-        self.cover_lbl.setPixmap(pm)
+        self.cover_lbl.setPixmap(render_quality.mark_hidpi(pm))
 
     # ------------------------------------------------------------------ 操作
 

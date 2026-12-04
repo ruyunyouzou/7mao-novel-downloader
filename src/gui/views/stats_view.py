@@ -184,8 +184,14 @@ class StatsView(QWidget):
     def _load_palette(self) -> None:
         key = str(self.store.settings_get("accent_color", "purple") or "purple")
         self._accent = accent_color(key)
-        mode = str(self.store.settings_get("theme_mode", "dark") or "dark")
-        self.dark = (mode != "light")
+        # 优先取主窗口实时主题（persist=False 的临时切换 store 不会更新），
+        # 保证图表/卡片配色与全局 QSS 一致。
+        mw = self.window()
+        if mw is not None and hasattr(mw, "_dark_theme"):
+            self.dark = bool(mw._dark_theme)
+        else:
+            mode = str(self.store.settings_get("theme_mode", "dark") or "dark")
+            self.dark = (mode != "light")
 
     def apply_colors(self) -> None:
         """供主窗口在主题色/深浅主题切换后调用，重绘配色。"""

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..datastore import DataStore
 from .. import filedialogs as _fd
+from .. import render_quality
 from ..i18n import tr
 from ..resource_path import resource_path
 from ..style import accent_color
@@ -181,8 +182,9 @@ class ShelfView(QWidget):
         pm = QPixmap(path)
         if pm.isNull():
             return QIcon()
-        pm = pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        pm = render_quality.smooth_transform(pm, size)
         painter = QPainter(pm)
+        render_quality.apply_painter(painter)
         painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
         painter.fillRect(pm.rect(), QColor(color))
         painter.end()

@@ -496,30 +496,44 @@ class TaskCard(_CardBase):
             vps = list((task.get("extra") or {}).get("volumes_progress") or [])
         except Exception:  # noqa: BLE001 - 展示异常绝不影响下载
             vps = []
+        self.update_volumes(vps, str(status))
+
+        self.set_selected(selected)
+
+    def update_progress(self, progress: int) -> None:
+        """只更新进度条与百分比，供高频进度回调避免整页刷新。
+
+        分卷导出时进度回调可达每秒数十次，原实现每次都走 QueueView.refresh()
+        重建全部卡片的分卷区与底部面板，是队列页卡顿的主因。进度回调只可能
+        改变这两个控件，局部更新即可，终态仍由 refresh() 全量同步。
+        """
+        self.prog_bar.setValue(progress)
+        self.pct.setText(f"{progress}%")
+
+    def update_volumes(self, vps: list, status: str) -> None:
+        """只更新本卡片的分卷展示区（逐卷明细 + 摘要），不触碰其它卡片。"""
         has_vols = bool(vps)
         self.vol_live.setVisible(has_vols)
         self.vol_toggle.setVisible(has_vols)
-        if has_vols:
-            self._fill_volume_area(vps)
-            # 注意：逐卷区始终保持默认折叠，仅点独立箭头才展开（防误触红线，绝不自动弹开）。
-            # 进行中的进度通过下方 vol_live 醒目摘要 + 队列底部常驻面板呈现，无需展开卡片。
-            # 方案A：主进度条下方醒目实时摘要
-            done = sum(1 for v in vps if str(v.get("status") or "") == "done")
-            total = len(vps)
-            running = next(
-                (i + 1 for i, v in enumerate(vps)
-                 if str(v.get("status") or "") == "downloading"), None)
-            if status == "downloading" and running:
-                self.vol_live.setText(f"📂 正在导出第 {running}/{total} 卷 · 已完成 {done} 卷")
-            elif status == "done":
-                self.vol_live.setText(f"📂 {total} 卷已全部导出完成")
-            else:
-                self.vol_live.setText(f"📂 分卷导出 · 共 {total} 卷 · 已完成 {done} 卷")
-            self.vol_area.setVisible(self._vol_expanded)
-        else:
+        if not has_vols:
             self.vol_area.setVisible(False)
-
-        self.set_selected(selected)
+            return
+        self._fill_volume_area(vps)
+        # 注意：逐卷区始终保持默认折叠，仅点独立箭头才展开（防误触红线，绝不自动弹开）。
+        # 进行中的进度通过下方 vol_live 醒目摘要 + 队列底部常驻面板呈现，无需展开卡片。
+        # 方案A：主进度条下方醒目实时摘要
+        done = sum(1 for v in vps if str(v.get("status") or "") == "done")
+        total = len(vps)
+        running = next(
+            (i + 1 for i, v in enumerate(vps)
+             if str(v.get("status") or "") == "downloading"), None)
+        if status == "downloading" and running:
+            self.vol_live.setText(f"📂 正在导出第 {running}/{total} 卷 · 已完成 {done} 卷")
+        elif status == "done":
+            self.vol_live.setText(f"📂 {total} 卷已全部导出完成")
+        else:
+            self.vol_live.setText(f"📂 分卷导出 · 共 {total} 卷 · 已完成 {done} 卷")
+        self.vol_area.setVisible(self._vol_expanded)
 
 
 class QueueView(QWidget):
@@ -746,7 +760,8 @@ class QueueView(QWidget):
             return
         self._vol_panel_page = new_page
         self._vol_panel_sig = None  # 强制刷新面板控件
-        self._refresh_volume_panel(self.store.queue_all())
+        # 面板只显示书名 + 卷进度，用轻量快照即可，不必深拷贝整份队列
+        self._refresh_volume_panel(self.store.queue_volume_snapshot())
 
     def _vol_panel_toggle_collapse(self) -> None:
         """折叠/展开分卷明细；标题行与翻页控件始终保留。"""
@@ -863,18 +878,27 @@ class QueueView(QWidget):
     # ------------------------------------------------------------------ 调度
 
     def _schedule(self) -> None:
-        """按并发数自动启动等待中的任务。"""
-        running = sum(
-            1 for t in self.store.queue_all()
-            if t.get("status") == "downloading"
-        )
+        """按并发数自动启动等待中的任务。
+
+        定时器每 300ms 触发一次。此前每次都调用 queue_all()，而它会把
+        整份队列（含每本书的 book / options / extra）深拷贝一遍：队列里
+        几十上百个任务时，每秒就是十几次无谓的大对象复制，主线程会周期性
+        卡顿。调度只需要 id + status，改用轻量快照；真要启动时才按 id
+        取那一个任务的完整副本。
+        """
+        states = self.store.queue_statuses()
+        running = sum(1 for t in states if t.get("status") == "downloading")
         capacity = self.concurrent_spin.value() - running
         if capacity <= 0:
             return
-        for task in self.store.queue_all():
+        for state in states:
             if capacity <= 0:
                 break
-            if task.get("status") != "waiting":
+            if state.get("status") != "waiting":
+                continue
+            task = self.store.queue_find(state.get("id", ""))
+            # 取完整副本期间状态若已变化（例如被用户取消），跳过
+            if task is None or task.get("status") != "waiting":
                 continue
             self._start_task(task)
             capacity -= 1
@@ -913,6 +937,8 @@ class QueueView(QWidget):
             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "start_ts": time.time(),
         })
+        # 注意：状态切到 downloading 后，本函数末尾的 refresh() 会统一刷新
+        # 卡片；进度回调只做局部更新，不能再依赖它来同步状态。
         # 只有哔哩任务才创建/透传提速控制器；其他内核不收到这个参数
         ctrl = self._controller_for(task["id"], task) if self._is_bili_task(task) else None
         worker = DownloadWorker(
@@ -940,17 +966,26 @@ class QueueView(QWidget):
         # 高频进度只改内存不写盘（分卷导出可达上千次回调）；任务终态由
         # _on_finished / _on_failed / _on_cancelled 统一落盘。
         self.store.queue_update(task_id, {"progress": progress}, save=False)
-        self.refresh()
+        # 只更新这一张卡片的进度条 / 百分比，不再 refresh() 整页。
+        # 原实现每次回调都重建所有卡片和底部面板，分卷导出每秒数十次回调时
+        # 主线程会被持续占用，是队列卡顿的主因。状态/计数由终态统一同步。
+        card = self._cards.get(task_id)
+        if card is not None:
+            card.update_progress(progress)
 
     def _on_volume_progress(self, task_id: str, vols) -> None:
-        """分卷导出：把每卷实时明细存进任务 extra，供可收缩卡片逐卷显示。"""
+        """分卷导出：把每卷实时明细存进任务 extra，只刷新相关展示区。"""
         task = self.store.queue_find(task_id) or {}
         extra = dict(task.get("extra") or {})
         extra["volumes_progress"] = list(vols or [])
         # 同样不写盘：卷进度刷新极高，落盘交给任务终态。
         self.store.queue_update(task_id, {"extra": extra}, save=False)
-        # 不在这里 refresh：紧随其后的 _on_progress 会统一刷新，避免双刷闪烁。
-        # 若进度值与上次相同（_on_progress 已刷过），卡片直接读新 extra 即可。
+        # 卡片局部更新 + 底部面板轻量快照；不再整页 refresh。
+        card = self._cards.get(task_id)
+        if card is not None:
+            card.update_volumes(
+                extra["volumes_progress"], str(task.get("status", "downloading")))
+        self._refresh_volume_panel(self.store.queue_volume_snapshot())
 
     def _on_finished(self, task_id: str, result: DownloadResult) -> None:
         task = self.store.queue_find(task_id) or {}

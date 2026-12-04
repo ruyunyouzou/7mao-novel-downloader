@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from ..datastore import DataStore
 from .. import filedialogs as _fd
+from .. import render_quality
 from ..dialogue_highlight import highlight_text
 from ..i18n import tr
 from ..style import ACCENT
@@ -722,23 +723,26 @@ class ReaderView(QWidget):
         """按书名生成渐变色封面 + 首字。"""
         idx = sum(ord(c) for c in (title or "书")) % len(_COVER_GRADIENTS)
         c1, c2 = _COVER_GRADIENTS[idx]
-        img = QImage(72, 100, QImage.Format_RGB32)
+        s = render_quality.device_scale()
+        W, H = render_quality.hidpi_pixels(72, 100)
+        img = QImage(W, H, QImage.Format_RGB32)
         img.fill(QColor(c2))
         p = QPainter(img)
+        render_quality.apply_painter(p, text=True)
         # 垂直渐变
         from PySide6.QtGui import QLinearGradient
-        grad = QLinearGradient(0, 0, 0, 100)
+        grad = QLinearGradient(0, 0, 0, H)
         grad.setColorAt(0, QColor(c1))
         grad.setColorAt(1, QColor(c2))
         p.fillRect(img.rect(), grad)
         # 首字
         p.setPen(QColor("#ffffff"))
-        f = QFont("Microsoft YaHei", 26)
+        f = QFont("Microsoft YaHei", max(12, int(26 * s)))
         p.setFont(f)
         ch = (title or "书").strip()[:1] or "书"
         p.drawText(img.rect(), Qt.AlignCenter, ch)
         p.end()
-        return QPixmap.fromImage(img)
+        return render_quality.mark_hidpi(QPixmap.fromImage(img))
 
     def _recent_books(self) -> List[Dict[str, Any]]:
         """组装最近阅读列表：优先阅读历史，书架补齐，去重，最多 8 本。"""

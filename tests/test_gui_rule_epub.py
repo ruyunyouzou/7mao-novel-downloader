@@ -685,9 +685,8 @@ def test_gui_rule_options_are_per_book(messy_epub: Path, tmp_path: Path,
             captured["kwargs"] = kwargs
 
         def options(self):
-            # _default_options() 用空 title 构造探针；真实书用选中标记。
-            marker = "default" if not self.book.get("title") else "selected"
-            return {"marker": marker, "chapter_font": "builtin:test"}
+            # 只有真实书会打开对话框；默认配置已从设置直接组装，不再走探针。
+            return {"marker": "selected", "chapter_font": "builtin:test"}
 
         def exec(self):
             return QDialog.Accepted if self.book.get("title") else QDialog.Rejected
@@ -748,7 +747,9 @@ def test_gui_rule_options_are_per_book(messy_epub: Path, tmp_path: Path,
         view.start_rebuild()
         assert len(mw.queue_view.tasks) == 2
         assert mw.queue_view.tasks[1][3]["gui_rule_path"] == str(messy_epub)
-        assert mw.queue_view.tasks[1][3]["marker"] == "default"
+        # 没单独设置的书用全局默认：不含 marker，字体是设置里的默认值。
+        assert "marker" not in mw.queue_view.tasks[1][3]
+        assert mw.queue_view.tasks[1][3]["chapter_font"] == "builtin:mashan"
     finally:
         view.close()
         view.deleteLater()

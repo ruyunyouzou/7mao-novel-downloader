@@ -29,6 +29,8 @@ from urllib.parse import urlparse
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPixmap
 
+from . import render_quality
+
 # 封面图 CDN（如 img.wenku8.com）会拦截无浏览器指纹的裸 requests（403 返回
 # HTML 页面）。所有页面共用这一套浏览器头：UA + 站点 Referer，必要时配合
 # Accept 头。这是"全部书封面都显示占位图"的根因修复——之前多个加载点都用
@@ -309,29 +311,48 @@ def has_local_cover(path: str) -> bool:
 
 
 def scaled_pixmap(img: QImage, w: int, h: int) -> QPixmap:
-    return QPixmap.fromImage(img).scaled(
-        w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    # 按设备像素比放大实际绘制尺寸，并标记 DPR：高分屏下不再被二次放大发虚
+    W, H = render_quality.hidpi_pixels(w, h)
+    mode = Qt.SmoothTransformation if render_quality.enabled() \
+        else Qt.FastTransformation
+    pm = QPixmap.fromImage(img).scaled(W, H, Qt.KeepAspectRatio, mode)
+    return render_quality.mark_hidpi(pm)
 
 
-def fallback_pixmap(title: str, w: int, h: int) -> QPixmap:
-    """按书名生成渐变色封面 + 首字（无真实封面时兜底）。"""
+@lru_cache(maxsize=1024)
+def _cached_fallback(title: str, w: int, h: int, dpr: float) -> QPixmap:
+    """真正生成占位图；DPR 进缓存键，跨不同缩放比例的屏幕不会串图。"""
+    W, H = max(1, int(round(w * dpr))), max(1, int(round(h * dpr)))
     idx = sum(ord(c) for c in (title or "书")) % len(_COVER_GRADIENTS)
     c1, c2 = _COVER_GRADIENTS[idx]
-    img = QImage(w, h, QImage.Format_RGB32)
+    img = QImage(W, H, QImage.Format_RGB32)
     img.fill(QColor(c2))
     p = QPainter(img)
-    grad = QLinearGradient(0, 0, 0, h)
+    render_quality.apply_painter(p, text=True)
+    grad = QLinearGradient(0, 0, 0, H)
     grad.setColorAt(0, QColor(c1))
     grad.setColorAt(1, QColor(c2))
     p.fillRect(img.rect(), grad)
     p.setPen(QColor("#ffffff"))
-    font_size = max(12, int(min(w, h) * 0.45))
+    font_size = max(12, int(min(W, H) * 0.45))
     f = QFont("Microsoft YaHei", font_size)
     p.setFont(f)
     ch = (title or "书").strip()[:1] or "书"
     p.drawText(img.rect(), Qt.AlignCenter, ch)
     p.end()
-    return QPixmap.fromImage(img)
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    return pm
+
+
+def fallback_pixmap(title: str, w: int, h: int) -> QPixmap:
+    """按书名生成渐变色封面 + 首字（无真实封面时兜底）。
+
+    搜索结果 / 详情页切换书源时会一次性生成几十张占位图，同一批书名还会
+    反复出现。渐变 + 字体绘制 + QPixmap 转换每次约 0.05ms，缓存后直接命中。
+    缓存的是只读 QPixmap，调用方 setPixmap 只是引用，不会改动原对象。
+    """
+    return _cached_fallback(title, w, h, render_quality.device_scale())
 
 
 def pixmap_for(title: str, path: str = "", w: int = 60, h: int = 80) -> QPixmap:

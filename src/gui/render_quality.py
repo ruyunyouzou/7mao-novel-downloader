@@ -117,7 +117,40 @@ def apply_painter(painter, text: bool = False, smooth: bool = False) -> None:
 
 
 def smooth_transform(pm, size: int):
-    """平滑缩放 pixmap（跟随抗锯齿开关，关闭时用快速变换）。"""
+    """平滑缩放 pixmap 并按设备像素比标记（高分屏图标不发虚）。"""
     from PySide6.QtCore import Qt
     mode = Qt.SmoothTransformation if enabled() else Qt.FastTransformation
-    return pm.scaled(size, size, Qt.KeepAspectRatio, mode)
+    W, H = hidpi_pixels(size, size)
+    return mark_hidpi(pm.scaled(W, H, Qt.KeepAspectRatio, mode))
+
+
+def device_scale() -> float:
+    """当前屏幕的设备像素比（1.0 表示普通屏）。
+
+    高 DPI 下若按逻辑像素画一张 60×80 的位图却不标 DPR，Qt 会把它当
+    60×80 设备像素再放大到 120×160 显示，边缘就会发虚。
+    """
+    try:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            value = float(app.devicePixelRatio())
+            return value if value > 0 else 1.0
+    except Exception:  # noqa: BLE001
+        pass
+    return 1.0
+
+
+def hidpi_pixels(w: int, h: int) -> tuple[int, int]:
+    """把逻辑像素尺寸换算成实际绘制像素。"""
+    s = device_scale()
+    return (max(1, int(round(w * s))), max(1, int(round(h * s))))
+
+
+def mark_hidpi(pm):
+    """标记位图的设备像素比，让 Qt 按逻辑尺寸显示而不二次放大。"""
+    try:
+        pm.setDevicePixelRatio(device_scale())
+    except Exception:  # noqa: BLE001
+        pass
+    return pm

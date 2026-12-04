@@ -75,7 +75,14 @@ class _UpdateWorker(QThread):
 
     def run(self) -> None:
         from .update_core import check_update
-        self.done.emit(check_update(force_refresh=self.force_refresh))
+        try:
+            r = check_update(force_refresh=self.force_refresh)
+        except Exception as exc:  # noqa: BLE001
+            # 网络/DNS 异常必须照常发 done，否则设置页状态栏永远停在
+            # 「正在检查更新…」且按钮无响应。字段与 check_update 返回保持一致。
+            r = {"ok": False, "has_update": False, "force": False,
+                 "message": f"检查更新失败：{exc}"}
+        self.done.emit(r)
 
 
 class _ScrapeWorker(QThread):
@@ -88,8 +95,14 @@ class _ScrapeWorker(QThread):
 
     def run(self) -> None:
         from .metadata import scrape_many
-        r = scrape_many(self.store.shelf_all(), self.store,
-                        lambda i, t, name: self.progress.emit(i, t, name))
+        try:
+            r = scrape_many(self.store.shelf_all(), self.store,
+                            lambda i, t, name: self.progress.emit(i, t, name))
+        except Exception as exc:  # noqa: BLE001
+            # 抓取线程异常也必须发 done，否则状态栏卡在「正在抓取…」
+            from .logutil import logger
+            logger.error("元数据抓取线程异常", exc=exc, tag="metadata")
+            r = {"ok": 0, "fail": 1, "message": str(exc)}
         self.done.emit(r)
 
 

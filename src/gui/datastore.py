@@ -27,6 +27,16 @@ from .logutil import logger
 #: 这里用模块级锁把同进程内的设置读写串行化，成本可忽略、彻底消除该竞态。
 _SETTINGS_LOCK = threading.RLock()
 
+#: settings.json 的进程级读取缓存：path -> (mtime_ns, size, data)。
+#:
+#: settings_get() 在 UI 高频刷新路径上会被反复调用（每张队列卡片取主题色、
+#: 阅读器取字体、页面取配色）。原实现每次都 open + json.load 整份文件，
+#: 文件存在时实测约 10µs/次。这里用文件时间戳 + 大小做失效校验：
+#: - 进程内所有 DataStore 实例共享同一份缓存，配合 _SETTINGS_LOCK 保证一致；
+#: - 外部（用户或其他进程）改了文件，stat 签名变化会触发重新读取；
+#: - settings_set() 写完盘后主动刷新缓存，读到的永远是最新值。
+_SETTINGS_CACHE: Dict[str, tuple] = {}
+
 
 def _now() -> str:
     """当前时间的可读字符串。"""
@@ -236,6 +246,38 @@ class DataStore:
         with self._lock:
             return deepcopy(self._queue)
 
+    def queue_statuses(self) -> List[Dict[str, str]]:
+        """只取 id / status 的轻量快照，供高频调度器扫描。
+
+        队列定时器每 300ms 触发一次，若复用 queue_all() 就得每秒深拷贝
+        整份队列（含每本书的 book / options / extra）。调度器此时只关心
+        「有几个在跑、有没有等待的」，没必要复制大对象。真正要启动任务时
+        再按 id 调 queue_find() 取完整副本。
+        """
+        with self._lock:
+            return [
+                {"id": str(t.get("id", "")), "status": str(t.get("status", ""))}
+                for t in self._queue
+            ]
+
+    def queue_volume_snapshot(self) -> List[Dict[str, Any]]:
+        """只取底部卷面板需要的字段，避免为纯展示刷新深拷贝整份队列。"""
+        with self._lock:
+            out: List[Dict[str, Any]] = []
+            for t in self._queue:
+                try:
+                    vps = list((t.get("extra") or {}).get("volumes_progress") or [])
+                except Exception:  # noqa: BLE001
+                    vps = []
+                if not vps:
+                    continue
+                book = t.get("book") or {}
+                out.append({
+                    "book": {"title": str(book.get("title", "") or "")},
+                    "extra": {"volumes_progress": vps},
+                })
+            return out
+
     def queue_find(self, task_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             for t in self._queue:
@@ -336,20 +378,50 @@ class DataStore:
 
     # ------------------------------------------------------------------ 设置
 
+    def _settings_data(self) -> Dict[str, Any]:
+        """读取整份设置（带进程级缓存 + 文件变更校验），调用方须持有 _SETTINGS_LOCK。"""
+        path = self.settings_path
+        try:
+            st = os.stat(path)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            sig = None
+        cached = _SETTINGS_CACHE.get(path)
+        if cached is not None and cached[0] == sig:
+            return cached[1]  # type: ignore[return-value]
+        data = self._load(path, {})
+        if not isinstance(data, dict):
+            data = {}
+        _SETTINGS_CACHE[path] = (sig, data)
+        return data
+
+    @staticmethod
+    def _settings_sig(path: str) -> tuple | None:
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
     def settings_get(self, key: str, default: Any = None) -> Any:
         with _SETTINGS_LOCK:
-            data = self._load(self.settings_path, {})
-            if isinstance(data, dict):
-                return data.get(key, default)
-            return default
+            value = self._settings_data().get(key, default)
+            # 缓存里的对象必须视为只读：fanqie meta_override / account 等调用方
+            # 会拿到 dict 直接 pop / 赋值。加缓存前每次 _load 都返回新对象，
+            # 现在必须显式复制，否则调用方改内存不改磁盘，重启后值又变回去。
+            if isinstance(value, (dict, list)):
+                return deepcopy(value)
+            return value
 
     def settings_set(self, key: str, value: Any) -> None:
         with _SETTINGS_LOCK:
-            data = self._load(self.settings_path, {})
-            if not isinstance(data, dict):
-                data = {}
-            data[key] = value
+            data = dict(self._settings_data())
+            # 同样防止调用方写完 settings_set 后又改手里的可变对象污染缓存
+            data[key] = deepcopy(value) if isinstance(value, (dict, list)) else value
             self._atomic_write(self.settings_path, data)
+            # 落盘后文件签名已变，主动同步缓存，避免下一次 get 再读一遍磁盘
+            _SETTINGS_CACHE[self.settings_path] = (
+                self._settings_sig(self.settings_path), data)
 
     def files(self) -> List[str]:
         """返回所有持久化文件名（供备份/恢复使用）。"""

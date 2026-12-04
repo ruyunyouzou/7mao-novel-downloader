@@ -364,7 +364,13 @@ class MainWindow(QMainWindow):
 
             def run(self):
                 from .update_core import check_update
-                self.done.emit(check_update())
+                try:
+                    r = check_update()
+                except Exception as exc:  # noqa: BLE001
+                    # 静默检查失败也不能让线程无声死掉
+                    r = {"ok": False, "has_update": False, "force": False,
+                         "message": f"检查更新失败：{exc}"}
+                self.done.emit(r)
 
         def on_done(r):
             if r.get("force"):

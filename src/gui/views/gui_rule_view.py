@@ -214,29 +214,26 @@ class GuiRuleView(QWidget):
             return f"{name}  ·  {tr('gui_rule.configured')}"
         return name
 
+    def _set_item_label(self, item: QListWidgetItem, path: str) -> None:
+        """刷新单个列表项的名称标签（配置的书会带「已单独设置」标记）。"""
+        row = self.file_list.itemWidget(item)
+        if row is None:
+            return
+        name = row.findChild(QLabel, "grName")
+        if name is not None:
+            name.setText(self._display_name(path))
+
     def _update_item_label(self, path: str) -> None:
         for i in range(self.file_list.count()):
             item = self.file_list.item(i)
-            if str(item.data(Qt.UserRole) or "") != path:
-                continue
-            row = self.file_list.itemWidget(item)
-            if row is None:
-                continue
-            name = row.findChild(QLabel, "grName")
-            if name is not None:
-                name.setText(self._display_name(path))
-            break
+            if str(item.data(Qt.UserRole) or "") == path:
+                self._set_item_label(item, path)
+                break
 
     def _refresh_item_labels(self) -> None:
         for i in range(self.file_list.count()):
             item = self.file_list.item(i)
-            path = str(item.data(Qt.UserRole) or "")
-            row = self.file_list.itemWidget(item)
-            if row is None:
-                continue
-            name = row.findChild(QLabel, "grName")
-            if name is not None:
-                name.setText(self._display_name(path))
+            self._set_item_label(item, str(item.data(Qt.UserRole) or ""))
 
     # ------------------------------------------------------------------ 文件操作
     def add_epubs(self) -> None:
@@ -314,41 +311,39 @@ class GuiRuleView(QWidget):
 
     # ------------------------------------------------------------------ 选项与入队
     def _default_options(self) -> Dict[str, Any]:
-        """与下载按钮同源的全局默认选项（不弹窗时直接用这套）。"""
-        from ..download_dialog import DownloadDialog
+        """与下载按钮同源的全局默认选项（不弹窗时直接用这套）。
+
+        这里直接按 DownloadDialog.options() 的字段从设置组装字典，不再新建
+        一个完整对话框当「探针」——那会白白构造上百个控件，只为读十几个值。
+        默认值与 DownloadDialog 构造参数一一对应，仍保持同一个真源。
+        """
         from ..qimao_core import CHAPTER_TITLE_COLOR, VOLUME_TITLE_COLOR
 
         gs = self.store
         if gs is None:
             return {}
-        # 借 DownloadDialog 的默认参数构造一次（不 exec），拿到 options 结构；
-        # 这样 GUI规则与其它内核的默认规则永远同源，不会出现两套默认值。
-        probe = DownloadDialog(
-            {"title": "", "source": "gui_rule"},
-            fmt="epub", fixed_fmt="epub", allow_cover=True,
-            template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
-            chapter_font=str(gs.settings_get("epub_chapter_font", "builtin:mashan")
-                             or "builtin:mashan"),
-            volume_font=str(gs.settings_get("epub_volume_font", "builtin:zhimang")
-                            or "builtin:zhimang"),
-            chapter_color=str(gs.settings_get("epub_chapter_color", CHAPTER_TITLE_COLOR)
-                              or CHAPTER_TITLE_COLOR),
-            volume_color=str(gs.settings_get("epub_volume_color", VOLUME_TITLE_COLOR)
-                             or VOLUME_TITLE_COLOR),
-            colorize_dialogue=bool(gs.settings_get("epub_colorize_dialogue", True)),
-            smart_art=bool(gs.settings_get("epub_smart_art", True)),
-            chapter_hero=bool(gs.settings_get("epub_chapter_hero", False)),
-            hero_mode=str(gs.settings_get("epub_hero_mode", "rotate") or "rotate"),
-            hero_fixed=str(gs.settings_get("epub_hero_fixed", "") or ""),
-            chapter_tail=bool(gs.settings_get("epub_chapter_tail", False)),
-            tail_mode=str(gs.settings_get("epub_tail_mode", "rotate") or "rotate"),
-            tail_fixed=str(gs.settings_get("epub_tail_fixed", "") or ""),
-        )
-        try:
-            return probe.options()
-        finally:
-            probe.close()
-            probe.deleteLater()
+        get = gs.settings_get
+        return {
+            "start_chapter": 0,
+            "end_chapter": 0,
+            "filename_template": str(get("filename_template", "{title}") or "{title}"),
+            "chapter_font": str(get("epub_chapter_font", "builtin:mashan")
+                                or "builtin:mashan"),
+            "volume_font": str(get("epub_volume_font", "builtin:zhimang")
+                               or "builtin:zhimang"),
+            "chapter_color": str(get("epub_chapter_color", CHAPTER_TITLE_COLOR)
+                                 or CHAPTER_TITLE_COLOR),
+            "volume_color": str(get("epub_volume_color", VOLUME_TITLE_COLOR)
+                                or VOLUME_TITLE_COLOR),
+            "colorize_dialogue": bool(get("epub_colorize_dialogue", True)),
+            "smart_art": bool(get("epub_smart_art", True)),
+            "chapter_hero": bool(get("epub_chapter_hero", False)),
+            "hero_mode": str(get("epub_hero_mode", "rotate") or "rotate"),
+            "hero_fixed": str(get("epub_hero_fixed", "") or ""),
+            "chapter_tail": bool(get("epub_chapter_tail", False)),
+            "tail_mode": str(get("epub_tail_mode", "rotate") or "rotate"),
+            "tail_fixed": str(get("epub_tail_fixed", "") or ""),
+        }
 
     def open_options(self) -> None:
         """只给当前选中的一本书打开规则设置，保存结果也只作用于这本书。"""

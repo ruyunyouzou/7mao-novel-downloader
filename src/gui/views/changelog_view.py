@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import netutil
+from .. import render_quality
 from ..datastore import DataStore
 from ..i18n import tr
 from ..resource_path import resource_path
@@ -81,6 +82,10 @@ def parse_notes(notes: str) -> List[Tuple[str, str]]:
     """
     if not notes or not notes.strip():
         return []
+    # 兼容历史 manifest：部分版本的 notes 把段落分隔写成了字面 "\n\n"
+    # （JSON 里是 \\n\\n），若直接按行切分会把 "\n" 当正文显示出来。
+    # 统一先把字面转义还原成真实换行，再交给下面的分行逻辑。
+    notes = notes.replace("\\n", "\n").replace("\\r", "")
     lines = [ln.rstrip() for ln in notes.splitlines()]
     blocks: List[Tuple[str, List[str]]] = []
     cur_ver = ""
@@ -235,7 +240,7 @@ class _TimelineRail(QWidget):
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+        render_quality.apply_painter(p)
         w = self.width()
         h = self.height()
         cx = w / 2.0
