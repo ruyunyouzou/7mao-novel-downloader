@@ -55,6 +55,21 @@ class GuiRuleDownloader(DownloaderBase):
                 message=f"GUI规则解析外部 EPUB 失败：{exc}",
             )
 
+        # 本次重建指定的封面图：读到字节后作为 cover_bytes 的最高优先级，
+        # build_txt 内部 _is_cover_image 校验后 set_cover，失败自动回退原书封面。
+        cover = source.cover_bytes
+        cover_path = str(kwargs.get("cover_path") or "")
+        if cover_path and os.path.isfile(cover_path):
+            try:
+                with open(cover_path, "rb") as fh:
+                    chosen = fh.read()
+                if chosen[:3] == b"\xff\xd8\xff" or chosen[:8] == b"\x89PNG\r\n\x1a\n" \
+                        or chosen[:6] in (b"GIF87a", b"GIF89a") \
+                        or (len(chosen) >= 12 and chosen[8:12] == b"WEBP"):
+                    cover = chosen
+            except Exception:  # noqa: BLE001
+                pass
+
         try:
             result = build_txt(
                 book_id=str(book_id or epub_path),
@@ -79,7 +94,7 @@ class GuiRuleDownloader(DownloaderBase):
                 tail_fixed=str(kwargs.get("tail_fixed") or opt("tail_fixed", "") or ""),
                 smart_art=kwargs.get("smart_art"),
                 source=source,
-                cover_bytes=source.cover_bytes,
+                cover_bytes=cover,
             )
         except DownloadCancelled:
             raise

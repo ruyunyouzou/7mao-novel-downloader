@@ -42,6 +42,30 @@ _DECOR_CLASS_KEYS = (
     "chapter_header_img", "chapter_footer_img",
     "chapter-header-img", "chapter-footer-img",
     "illustration-header", "illustration-footer",
+    # 其它重构工具 / 旧版本的常见写法（用户实测：已重构过的书再次导入时，
+    # 章题图残留会被当成正文插图渲染到章名下方）
+    "chapter_header", "chapter_footer", "chapterheader", "chapterfooter",
+    "chapterimage", "chapter_image", "header_img", "footer_img",
+    "headerimg", "footerimg", "title_img", "titleimg", "tailimg",
+    "heroimg", "gr-hero", "gr-tail", "gr_hero", "gr_tail",
+    "img-title", "img-tail", "插画", "题图", "尾图",
+)
+
+# 装饰容器的 id 特征（有些书只用 id 不用 class）
+_DECOR_ID_KEYS = (
+    "chapter-hero", "chapter-tail", "chapterhero", "chaptertail",
+    "hero-image", "tail-image", "heroimage", "tailimage",
+    "chapter_header", "chapter_footer", "header_img", "footer_img",
+    "title_img", "illustration", "题图", "尾图",
+)
+
+# 装饰图片的文件名特征：命中即判定为章题图/尾图，直接丢弃，绝不内嵌为正文插图。
+# 注意只匹配文件名而非整条路径，避免把正文插图目录里的普通图片误杀。
+_DECOR_IMG_KEYS = (
+    "hero_", "hero-", "tail_", "tail-", "chapter_hero", "chapter_tail",
+    "chapterhero", "chaptertail", "illustration_header", "illustration_footer",
+    "header_img", "footer_img", "title_img", "gr-hero", "gr-tail",
+    "题图", "尾图", "插画",
 )
 
 # 卷名识别（仅用于给章节补 vol 元数据，让新书能生成「卷→章」嵌套目录）
@@ -128,7 +152,18 @@ def unquote_safe(value: str) -> str:
 
 def _is_decor(tag) -> bool:
     classes = " ".join(str(c) for c in (tag.get("class") or [])).lower()
-    return any(key in classes for key in _DECOR_CLASS_KEYS)
+    ident = str(tag.get("id") or "").lower()
+    return (any(key in classes for key in _DECOR_CLASS_KEYS)
+            or any(key in ident for key in _DECOR_ID_KEYS)
+            or _is_decor_img(str(tag.get("src") or "")))
+
+
+def _is_decor_img(src: str) -> bool:
+    """图片的 src 是否命中「章题图/尾图」文件名特征。"""
+    if not src:
+        return False
+    name = os.path.basename(unquote_safe(str(src))).lower()
+    return any(key in name for key in _DECOR_IMG_KEYS)
 
 
 class GuiRuleBookSource(BookSource):
@@ -254,6 +289,7 @@ class GuiRuleBookSource(BookSource):
         if not ordered:
             ordered = list(book.get_items_of_type(ITEM_DOCUMENT))
 
+        parsed: List[Tuple[str, str, str]] = []
         for it in ordered:
             name = os.path.basename(str(it.get_name() or "")).lower()
             ident = str(it.get_id()).lower()
@@ -270,6 +306,15 @@ class GuiRuleBookSource(BookSource):
             title, vol, body = self._parse_one(soup, href_map)
             if not body:
                 continue
+            parsed.append((title, vol, body))
+
+        # 纯图页（扉页/整页插图）不生成章节：去掉插图标记后没有任何文字。
+        # 先收集全部文档再统一过滤，这样扉页在开头也能正确跳过；
+        # 若整本都是纯图页则全部保留，避免把画册判成空书。
+        texted = [row for row in parsed
+                  if re.sub(r"\[\[WENKU8IMG:[^\]]+\]\]", "", row[2]).strip()]
+        final = texted or parsed
+        for title, vol, body in final:
             idx = len(self._texts)
             self._texts.append(body)
             chapter: Dict[str, Any] = {
@@ -300,6 +345,10 @@ class GuiRuleBookSource(BookSource):
             for tag in list(soup.select('[class*="%s"]' % key)):
                 if getattr(tag, "parent", None) is not None:
                     tag.decompose()
+        for key in _DECOR_ID_KEYS:
+            for tag in list(soup.select('[id*="%s"]' % key)):
+                if getattr(tag, "parent", None) is not None:
+                    tag.decompose()
 
         headings = soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
         chapter_head = next(
@@ -322,19 +371,35 @@ class GuiRuleBookSource(BookSource):
                     vol = text
                     break
 
-        # 标题节点从正文里移除，避免新书里章名重复一遍
+        # 标题节点从正文里移除，避免新书里章名重复一遍。
+        # 同时：标题「之前」的裸图一律判定为上一版重构注入的章题图——用户实测
+        # 已重构过的书再次导入时，这类图没有 class 标记，会被当正文插图落到
+        # 章名下方。真正的正文插图永远在标题之后的段落里。
+        title_node = None
         if title:
             target = "".join(title.split())
             for h in headings:
                 if "".join(h.get_text(" ", strip=True).split()) == target:
-                    h.decompose()
+                    title_node = h
                     break
+        if title_node is not None:
+            # 用 id 集合判断「位于标题之前」，避免 decompose 后节点失效
+            before_ids = {id(el) for el in title_node.previous_elements}
+            for img in list(soup.find_all("img")):
+                if id(img) in before_ids:
+                    img.decompose()
+            title_node.decompose()
 
         # <br/> 换成换行文本；<img> 换成插图标记
         for br in list(soup.find_all("br")):
             br.replace_with(NavigableString("\n"))
         for img in list(soup.find_all("img")):
-            data = _image_bytes(str(img.get("src") or ""), href_map)
+            src = str(img.get("src") or "")
+            # 文件名命中题图/尾图特征的一律丢弃（有些书没有容器 class）
+            if _is_decor_img(src):
+                img.decompose()
+                continue
+            data = _image_bytes(src, href_map)
             if data:
                 key = "gr_%04d_%s" % (len(self._images), _image_ext(data))
                 self._images[key] = data

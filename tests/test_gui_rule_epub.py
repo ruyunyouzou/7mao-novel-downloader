@@ -351,3 +351,100 @@ def test_plugin_manager_discovers_gui_rule_downloader() -> None:
         assert d.source_key == "gui_rule"
     finally:
         pm.unload_all()
+
+
+# ---------------------------------------------------------------- 二次重构/题图残留
+def test_rebuilt_book_bare_hero_image_dropped(tmp_path: Path) -> None:
+    """已重构过的书再次导入：标题前的裸章题图必须丢弃，正文插图保留。"""
+    from ebooklib import epub
+    from gui.gui_rule_epub import parse_external_epub
+
+    p = tmp_path / "already_rebuilt.epub"
+    book = epub.EpubBook()
+    book.set_identifier("already")
+    book.set_title("已重构书")
+    book.set_language("zh")
+    book.set_cover("cover.png", _png())
+    for uid, name in (("d", "Images/old_hero_1.png"), ("b", "Images/inner_2.png")):
+        book.add_item(epub.EpubItem(uid=uid, file_name=name,
+                                    media_type="image/png", content=_png()))
+    c = epub.EpubHtml(title="第001章 开始", file_name="c1.xhtml")
+    # 章题图是裸 img 且无 class，位于章名之前（用户实测的"已重构书"形态）
+    c.content = """<html><body>
+    <div><img src="Images/old_hero_1.png" alt=""/></div>
+    <h2 class="chapter-title">第001章 开始</h2>
+    <p>这是正文第一段。</p>
+    <p><img src="Images/inner_2.png" alt=""/></p>
+    <p>这是正文第二段。</p>
+    </body></html>"""
+    book.add_item(c)
+    book.toc = (c,)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = ["nav", c]
+    epub.write_epub(str(p), book)
+
+    source = parse_external_epub(str(p))
+    body = source.chapter_text(None, source.fetch_catalog("", None)[0], None, None)
+    assert body.count("[[WENKU8IMG:") == 1  # 只剩正文插图
+    assert "这是正文第一段" in body and "这是正文第二段" in body
+
+
+# ---------------------------------------------------------------- 封面替换
+def test_dialog_cover_selector_only_when_allowed(tmp_path: Path) -> None:
+    from gui.download_dialog import DownloadDialog
+
+    plain = DownloadDialog({"title": "t", "source": "qimao"}, fmt="epub")
+    try:
+        assert "cover_path" not in plain.options()
+        assert not hasattr(plain, "cover_path_edit")
+    finally:
+        plain.close()
+        plain.deleteLater()
+
+    cover = tmp_path / "cover.png"
+    cover.write_bytes(_png())
+    dlg = DownloadDialog({"title": "t", "source": "gui_rule"},
+                         fmt="epub", fixed_fmt="epub", allow_cover=True)
+    try:
+        assert hasattr(dlg, "cover_path_edit")
+        dlg._cover_path = str(cover)
+        assert dlg.options()["cover_path"] == str(cover)
+        dlg._clear_cover()
+        assert "cover_path" not in dlg.options()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_downloader_uses_custom_cover(messy_epub: Path, tmp_path: Path) -> None:
+    from ebooklib import ITEM_IMAGE, epub
+    from plugins.gui_rule_plugin import GuiRuleDownloader
+
+    cover = tmp_path / "my_cover.png"
+    cover.write_bytes(_png())
+    result = GuiRuleDownloader().download(
+        book_id="cover_test", save_path=str(tmp_path / "out"),
+        gui_rule_path=str(messy_epub), title="外部乱书",
+        cover_path=str(cover),
+        chapter_hero=False, chapter_tail=False, smart_art=False,
+    )
+    assert result.success, result.message
+    rebuilt = epub.read_epub(result.file_path)
+    all_img = [it.get_content() for it in rebuilt.get_items_of_type(ITEM_IMAGE)]
+    assert cover.read_bytes() in all_img, "自定义封面未写入输出 EPUB"
+
+
+# ---------------------------------------------------------------- 保存目录
+def test_resolve_save_dir_gui_rule() -> None:
+    from gui.main_window import MainWindow
+
+    class Fake:
+        default_save_dir = "/d/qimao"
+        fanqie_save_dir = "/d/fanqie"
+        wenku8_save_dir = "/d/wenku8"
+        bilinovel_save_dir = "/d/bili"
+        gui_rule_save_dir = "/d/gui_rule"
+
+    assert MainWindow.resolve_save_dir(Fake(), "gui_rule") == "/d/gui_rule"
+    assert MainWindow.resolve_save_dir(Fake(), "qimao") == "/d/qimao"

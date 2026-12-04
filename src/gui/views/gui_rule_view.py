@@ -270,7 +270,7 @@ class GuiRuleView(QWidget):
         # 这样 GUI规则与其它内核的默认规则永远同源，不会出现两套默认值。
         probe = DownloadDialog(
             {"title": "", "source": "gui_rule"},
-            fmt="epub", fixed_fmt="epub",
+            fmt="epub", fixed_fmt="epub", allow_cover=True,
             template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
             chapter_font=str(gs.settings_get("epub_chapter_font", "builtin:mashan")
                              or "builtin:mashan"),
@@ -308,7 +308,7 @@ class GuiRuleView(QWidget):
         dlg = DownloadDialog(
             {"title": os.path.splitext(os.path.basename(self._paths[0]))[0],
              "source": "gui_rule"},
-            fmt="epub", fixed_fmt="epub",
+            fmt="epub", fixed_fmt="epub", allow_cover=True,
             template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
             chapter_font=str(gs.settings_get("epub_chapter_font", "builtin:mashan")
                              or "builtin:mashan"),

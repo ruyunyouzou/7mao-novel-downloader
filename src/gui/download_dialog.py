@@ -425,7 +425,7 @@ class DownloadDialog(QDialog):
                  chapter_hero: bool = False, hero_mode: str = "rotate",
                  hero_fixed: str = "", chapter_tail: bool = False,
                  tail_mode: str = "rotate", tail_fixed: str = "",
-                 fixed_fmt: str = "") -> None:
+                 fixed_fmt: str = "", allow_cover: bool = False) -> None:
         super().__init__(parent)
         # 兼容旧数据：七猫书（尤其书架/历史里的旧条目）常无 source 字段，
         # 而下载内核本就把空 source 当作 qimao（见 qimao 插件 source 兜底）。
@@ -483,7 +483,7 @@ class DownloadDialog(QDialog):
         badges.setSpacing(6)
         src = str(book.get("source", "") or "")
         src_badge = QLabel({"wenku8": "文库8", "fanqie": "番茄", "qimao": "七猫",
-                            "bilinovel": "哔哩", "gui_rule": tr("shelf.gui_rule")
+                            "bilinovel": "哔哩", "gui_rule": tr("nav.gui_rule")
                             }.get(src, src or "书籍"))
         src_badge.setObjectName("dlBadgeSrc")
         badges.addWidget(src_badge)
@@ -816,6 +816,24 @@ class DownloadDialog(QDialog):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #888;")
         epub_lay.addWidget(hint)
+
+        # 本次重建使用的 EPUB 封面：仅 GUI规则页开放（allow_cover），
+        # 其它内核的对话框完全不显示这一行，options 也不多出字段。
+        self._cover_path = ""
+        if allow_cover:
+            row_cover = QHBoxLayout()
+            row_cover.addWidget(QLabel(tr("dlg.cover_image")))
+            self.cover_path_edit = QLineEdit()
+            self.cover_path_edit.setReadOnly(True)
+            self.cover_path_edit.setPlaceholderText(tr("dlg.cover_placeholder"))
+            row_cover.addWidget(self.cover_path_edit, 1)
+            self.btn_choose_cover = QPushButton(tr("dlg.cover_choose"))
+            self.btn_choose_cover.clicked.connect(self._choose_cover)
+            row_cover.addWidget(self.btn_choose_cover)
+            self.btn_clear_cover = QPushButton(tr("dlg.cover_clear"))
+            self.btn_clear_cover.clicked.connect(self._clear_cover)
+            row_cover.addWidget(self.btn_clear_cover)
+            epub_lay.addLayout(row_cover)
 
         # 章名字体
         row_ch_font = QHBoxLayout()
@@ -1277,6 +1295,23 @@ class DownloadDialog(QDialog):
         fixed = self.tail_mode_combo.currentData() == "fixed"
         self.tail_mode_combo.setEnabled(on)
         self.tail_fixed_combo.setEnabled(on and fixed)
+
+    def _choose_cover(self) -> None:
+        """GUI规则：本次重建改用指定的本地图片作 EPUB 封面。"""
+        from . import filedialogs as _fd
+        path = _fd.open_file(
+            self, tr("dlg.cover_choose"), "",
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.gif *.bmp);;所有文件 (*.*)",
+        )
+        if path:
+            self._cover_path = str(path)
+            if hasattr(self, "cover_path_edit"):
+                self.cover_path_edit.setText(self._cover_path)
+
+    def _clear_cover(self) -> None:
+        self._cover_path = ""
+        if hasattr(self, "cover_path_edit"):
+            self.cover_path_edit.clear()
 
     def _start_hero_cover(self, book: Dict[str, Any], title: str) -> None:
         """异步加载头图卡封面（与书卡封面通道一致）。
@@ -1805,6 +1840,9 @@ class DownloadDialog(QDialog):
             "tail_mode": str(self.tail_mode_combo.currentData() or "rotate"),
             "tail_fixed": str(self.tail_fixed_combo.currentData() or ""),
         }
+        # GUI规则专用：本次重建用指定图片替换 EPUB 封面（留空则沿用原书封面）
+        if getattr(self, "_cover_path", ""):
+            opts["cover_path"] = self._cover_path
         # 文库8分卷导出（仅文库8面板存在时才写入；其他书源 options 完全不变）
         if getattr(self, "_volume_group", None) is not None:
             from gui.wenku8_core.wenku8_volumes import (

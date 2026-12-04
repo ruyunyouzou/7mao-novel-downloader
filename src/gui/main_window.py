@@ -134,6 +134,9 @@ class MainWindow(QMainWindow):
         _bili_dir = str(self.store.settings_get("bilinovel_save_dir", "") or "").strip()
         self.bilinovel_save_dir = _bili_dir if _bili_dir and os.path.isdir(_bili_dir) \
             else os.path.join(os.path.expanduser("~"), "哔哩轻小说")
+        _gr_dir = str(self.store.settings_get("gui_rule_save_dir", "") or "").strip()
+        self.gui_rule_save_dir = _gr_dir if _gr_dir and os.path.isdir(_gr_dir) \
+            else os.path.join(os.path.expanduser("~"), "GUI规则书籍")
         # 动效模块读取设置：ui_motion / ui_motion_level / ui_low_power
         motion.bind_settings(lambda k, d: self.store.settings_get(k, d))
         # 通知/提示音模块读取设置
@@ -900,6 +903,18 @@ class MainWindow(QMainWindow):
             lambda: self._choose_save_dir("bilinovel"))
         row_bilinovel.addWidget(self.settings_bilinovel_choose_btn)
         l1.addLayout(row_bilinovel)
+        # GUI规则重建目录独立配置：重构输出的 EPUB 下载到此目录
+        self.set_gui_rule_dir_label = hint_label(tr("set.gui_rule_dir"))
+        l1.addWidget(self.set_gui_rule_dir_label)
+        row_gui_rule = QHBoxLayout()
+        self.settings_gui_rule_path = QLabel(self.gui_rule_save_dir)
+        self.settings_gui_rule_path.setStyleSheet(f"color: {TEXT_DIM};")
+        row_gui_rule.addWidget(self.settings_gui_rule_path, 1)
+        self.settings_gui_rule_choose_btn = QPushButton(tr("set.choose_dir"))
+        self.settings_gui_rule_choose_btn.clicked.connect(
+            lambda: self._choose_save_dir("gui_rule"))
+        row_gui_rule.addWidget(self.settings_gui_rule_choose_btn)
+        l1.addLayout(row_gui_rule)
         # 文库8 站点域名：站点曾迁移 .cc → .net，允许固定或自动探测
         self.set_wenku8_base_label = hint_label(tr("set.wenku8_base"))
         l1.addWidget(self.set_wenku8_base_label)
@@ -2158,6 +2173,8 @@ class MainWindow(QMainWindow):
         self.settings_choose_btn.setText(tr("set.choose_dir"))
         self.set_fanqie_dir_label.setText(tr("set.fanqie_dir"))
         self.settings_fanqie_choose_btn.setText(tr("set.choose_dir"))
+        self.set_gui_rule_dir_label.setText(tr("set.gui_rule_dir"))
+        self.settings_gui_rule_choose_btn.setText(tr("set.choose_dir"))
         self.set_default_format_label.setText(tr("set.default_format"))
         self.set_tpl_label.setText(tr("set.filename_tpl"))
         self.settings_tpl_save_btn.setText(tr("common.save"))
@@ -3494,6 +3511,8 @@ class MainWindow(QMainWindow):
             return self.wenku8_save_dir
         if key in ("bilinovel", "bili", "linovelib", "哔哩轻小说"):
             return self.bilinovel_save_dir
+        if key == "gui_rule":
+            return self.gui_rule_save_dir
         return self.default_save_dir
 
     def _choose_save_dir(self, source: str = "qimao") -> None:
@@ -3506,6 +3525,8 @@ class MainWindow(QMainWindow):
                        "settings_wenku8_path", "文库8"),
             "bilinovel": ("bilinovel_save_dir", "bilinovel_save_dir", "选择哔哩轻小说保存目录",
                           "settings_bilinovel_path", "哔哩轻小说"),
+            "gui_rule": ("gui_rule_save_dir", "gui_rule_save_dir", "选择GUI规则保存目录",
+                         "settings_gui_rule_path", "GUI规则"),
         }
         cfg_key, attr, title, label_name, label_text = mapping.get(
             key_src, ("default_save_dir", "default_save_dir", "选择七猫小说保存目录",
