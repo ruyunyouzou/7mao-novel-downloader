@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+"""GUI规则：把外部来的「乱 EPUB」用本项目统一的 EPUB 规则重新生成。
+
+用户诉求（原话要点）
+--------------------
+「从其他地方导入书籍，有的有章题图，有的有章尾图，有的正文规则和我不一样。
+ 我需要用我们这一套规则（字体、对话高亮、章题章尾图、标题颜色、排版）
+ 把它重新生成一个 EPUB。只做 EPUB，与 TXT 无关，叫 GUI规则。」
+
+实现方式
+--------
+不复制/修改 build_txt 的渲染逻辑，而是把外部 EPUB 包装成一个本地
+``BookSource``，交给 ``qimao_core.build_txt(fmt="epub", source=...)`` 渲染：
+
+* 只取「书名 / 作者 / 封面 / 章标题 / 正文 / 正文插图」六样东西；
+* 外部书的 CSS、章首题图、章末尾图、字体、背景一律丢弃；
+* 正文插图转成 ``[[WENKU8IMG:key]]`` 标记，由 build_txt 现有的
+  ``_render_body()`` 经 ``get_image()`` 内嵌进新 EPUB；
+* 题图/尾图/字体/颜色/对话着色全部由 build_txt 按 GUI 规则重新注入。
+
+因此本模块不含任何排版代码——它只负责「把别人的书读懂，喂给统一渲染器」。
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import posixpath
+import re
+from typing import Any, Dict, List, Tuple
+
+from .qimao_core import BookSource
+
+# 与 wenku8_core.wenku8_volumes.IMG_MARK_RE 完全一致的标记格式。
+_IMG_MARK = "[[WENKU8IMG:{key}]]"
+
+# 外部书里「装饰性题图/尾图」容器的 class 特征。这些 div 整体丢弃，
+# 绝不继承到新书；正文里的 <img> 才是要保留的内容插图。
+_DECOR_CLASS_KEYS = (
+    "chapter-hero", "chapter-tail", "chapterhero", "chaptertail",
+    "hero-image", "tail-image", "heroimage", "tailimage",
+    "chapter_header_img", "chapter_footer_img",
+    "chapter-header-img", "chapter-footer-img",
+    "illustration-header", "illustration-footer",
+)
+
+# 卷名识别（仅用于给章节补 vol 元数据，让新书能生成「卷→章」嵌套目录）
+_VOL_RE = re.compile(r"^\s*(第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[卷部篇]|volume\b)", re.I)
+_CHAPTER_RE = re.compile(r"^\s*第\s*[0-9一二三四五六七八九十百千零〇两]+\s*[章节回话話]")
+
+
+def _first_meta(book, namespace: str, name: str) -> str:
+    """取 ebooklib 元数据第一个值（返回 (value, attrs) 结构）。"""
+    try:
+        rows = book.get_metadata(namespace, name) or []
+    except Exception:  # noqa: BLE001
+        return ""
+    for row in rows:
+        if isinstance(row, (tuple, list)) and row:
+            value = str(row[0] or "").strip()
+            if value:
+                return value
+        elif isinstance(row, str) and row.strip():
+            return row.strip()
+    return ""
+
+
+def _image_ext(data: bytes) -> str:
+    if data.startswith(b"\x89PNG"):
+        return "png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if len(data) >= 12 and data[8:12] == b"WEBP":
+        return "webp"
+    return "jpg"
+
+
+def _build_href_map(book) -> Dict[str, Any]:
+    """建立 文件名/href → EPUB item 的映射，用于解析 <img src>。"""
+    href_map: Dict[str, Any] = {}
+    for it in book.get_items():
+        names = set()
+        for getter in (lambda: it.get_name(), lambda: getattr(it, "file_name", "")):
+            try:
+                value = getter()
+            except Exception:  # noqa: BLE001
+                value = ""
+            if value:
+                names.add(str(value))
+                names.add(posixpath.basename(str(value)))
+        for name in names:
+            href_map.setdefault(name, it)
+            href_map.setdefault(posixpath.normpath(name), it)
+    return href_map
+
+
+def _image_bytes(src: str, href_map: Dict[str, Any]) -> bytes:
+    """把 <img src> 解析成图片字节；data: URI 直接解码，其余查 EPUB 条目。"""
+    src = str(src or "").strip()
+    if not src:
+        return b""
+    if src.lower().startswith("data:"):
+        try:
+            return base64.b64decode(src.split(",", 1)[1])
+        except Exception:  # noqa: BLE001
+            return b""
+    clean = src.split("#", 1)[0].split("?", 1)[0]
+    candidates = (clean, posixpath.normpath(clean),
+                  posixpath.basename(clean), unquote_safe(clean))
+    for key in candidates:
+        it = href_map.get(key)
+        if it is not None:
+            try:
+                return it.get_content() or b""
+            except Exception:  # noqa: BLE001
+                return b""
+    return b""
+
+
+def unquote_safe(value: str) -> str:
+    """只做 URL 百分号解码，失败原样返回（避免额外依赖）。"""
+    try:
+        from urllib.parse import unquote
+        return unquote(value)
+    except Exception:  # noqa: BLE001
+        return value
+
+
+def _is_decor(tag) -> bool:
+    classes = " ".join(str(c) for c in (tag.get("class") or [])).lower()
+    return any(key in classes for key in _DECOR_CLASS_KEYS)
+
+
+class GuiRuleBookSource(BookSource):
+    """本地 EPUB 书源：把外部书的内容喂给统一 EPUB 渲染器。
+
+    对外只暴露 BookSource 的四个必需方法 + ``get_image``（正文插图）。
+    所有内容在构造时一次性从磁盘读入内存，后续渲染阶段零 I/O。
+    """
+
+    source_key = "gui_rule"
+    name = "GUI规则"
+
+    def __init__(self, epub_path: str) -> None:
+        self.path = os.path.abspath(str(epub_path or ""))
+        self._title = ""
+        self._author = ""
+        self._intro = ""
+        self._cover_bytes = b""
+        self._catalog: List[Dict[str, Any]] = []
+        self._texts: List[str] = []
+        self._images: Dict[str, bytes] = {}
+        self._parse()
+
+    # ------------------------------------------------------------------ 元信息
+    @property
+    def cover_bytes(self) -> bytes:
+        """外部 EPUB 的封面字节（可能为空，build_txt 会跳过封面）。"""
+        return self._cover_bytes
+
+    @property
+    def chapter_count(self) -> int:
+        return len(self._catalog)
+
+    def fetch_detail(self, book_id: str, session) -> Dict:
+        return {
+            "title": self._title,
+            "author": self._author,
+            "intro": self._intro,
+            # 封面走 cover_bytes 直接给字节，不留网络 URL
+            "cover": "",
+        }
+
+    def fetch_catalog(self, book_id: str, session) -> List[Dict]:
+        return [dict(ch) for ch in self._catalog]
+
+    def chapter_text(self, ctx, chapter: Dict, session, report) -> str:
+        idx = str(chapter.get("id") or "")
+        return self._texts[int(idx)] if idx.isdigit() and int(idx) < len(self._texts) else ""
+
+    def get_image(self, url: str) -> bytes:
+        """正文插图：build_txt 的 _render_body 会据此内嵌进新 EPUB。"""
+        return self._images.get(str(url or ""), b"")
+
+    # ------------------------------------------------------------------ 解析
+    def _parse(self) -> None:
+        from bs4 import BeautifulSoup, NavigableString
+        from ebooklib import epub, ITEM_DOCUMENT
+
+        if not self.path or not os.path.isfile(self.path):
+            raise ValueError(f"EPUB 文件不存在：{self.path}")
+
+        book = epub.read_epub(self.path)
+        self._title = (_first_meta(book, "DC", "title")
+                       or os.path.splitext(os.path.basename(self.path))[0])
+        creators = []
+        try:
+            for row in (book.get_metadata("DC", "creator") or []):
+                value = str(row[0] if isinstance(row, (tuple, list)) and row else row or "").strip()
+                if value and value not in creators:
+                    creators.append(value)
+        except Exception:  # noqa: BLE001
+            pass
+        self._author = ", ".join(creators)
+        self._intro = _first_meta(book, "DC", "description")
+
+        # 封面：ebooklib 的 set_cover() 生成的是 ITEM_COVER(10) 而非
+        # ITEM_IMAGE(1)，且 id 为 cover-img；id=cover 反而可能是封面 XHTML 页。
+        # 因此按 media_type 判定图片条目，再按 id / 文件名挑封面。
+        all_items = list(book.get_items())
+        image_items = [
+            it for it in all_items
+            if str(getattr(it, "media_type", "") or "").startswith("image/")
+        ]
+        cover_item = None
+        for cid in ("cover-img", "cover-image", "coverimage", "cover"):
+            try:
+                candidate = book.get_item_with_id(cid)
+            except Exception:  # noqa: BLE001
+                candidate = None
+            if candidate is not None and str(
+                    getattr(candidate, "media_type", "") or "").startswith("image/"):
+                cover_item = candidate
+                break
+        if cover_item is None:
+            for it in image_items:
+                if "cover" in str(it.get_name() or "").lower():
+                    cover_item = it
+                    break
+        if cover_item is None and image_items:
+            cover_item = image_items[0]
+        if cover_item is not None:
+            try:
+                raw = cover_item.get_content() or b""
+                if raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG") \
+                        or raw[:6] in (b"GIF87a", b"GIF89a") \
+                        or (len(raw) >= 12 and raw[8:12] == b"WEBP"):
+                    self._cover_bytes = raw
+            except Exception:  # noqa: BLE001
+                self._cover_bytes = b""
+
+        href_map = _build_href_map(book)
+
+        # 按 spine 阅读顺序取正文文档（跳过 nav/toc/cover）
+        id_map = {}
+        for it in book.get_items_of_type(ITEM_DOCUMENT):
+            id_map[str(it.get_id())] = it
+        ordered = []
+        for spine_item in book.spine:
+            sid = spine_item[0] if isinstance(spine_item, tuple) else spine_item
+            it = id_map.get(str(sid))
+            if it is not None:
+                ordered.append(it)
+        if not ordered:
+            ordered = list(book.get_items_of_type(ITEM_DOCUMENT))
+
+        for it in ordered:
+            name = os.path.basename(str(it.get_name() or "")).lower()
+            ident = str(it.get_id()).lower()
+            if any(k in name for k in ("nav", "toc", "cover")) or ident in ("nav", "toc", "cover"):
+                continue
+            try:
+                soup = BeautifulSoup(it.get_content(), "html.parser")
+            except Exception:  # noqa: BLE001
+                continue
+            # 纯目录页（含 <nav> 且文本极短）跳过
+            if soup.find("nav") and len(soup.get_text(" ", strip=True)) < 120:
+                continue
+
+            title, vol, body = self._parse_one(soup, href_map)
+            if not body:
+                continue
+            idx = len(self._texts)
+            self._texts.append(body)
+            chapter: Dict[str, Any] = {
+                "id": str(idx),
+                "index": idx + 1,
+                "title": title or f"第 {idx + 1} 章",
+            }
+            if vol:
+                chapter["vol"] = vol
+            self._catalog.append(chapter)
+
+        if not self._catalog:
+            raise ValueError("外部 EPUB 里没有可识别的正文章节")
+
+    def _parse_one(self, soup, href_map: Dict[str, Any]) -> Tuple[str, str, str]:
+        """解析一个 XHTML 文档 → (章名, 卷名, 正文纯文本+插图标记)。
+
+        关键：先丢脚本/样式/导航与装饰性题图尾图，再把正文 <img> 换成标记，
+        最后才 get_text —— 保证插图标记落在正确的段落位置。
+        """
+        from bs4 import NavigableString
+
+        for tag in list(soup(["script", "style", "nav"])):
+            tag.decompose()
+        # 用 CSS 属性选择器一次性挑出装饰容器再 decompose，避免遍历到
+        # 已被父节点 decompose 的子元素时访问失效属性。
+        for key in _DECOR_CLASS_KEYS:
+            for tag in list(soup.select('[class*="%s"]' % key)):
+                if getattr(tag, "parent", None) is not None:
+                    tag.decompose()
+
+        headings = soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
+        chapter_head = next(
+            (h for h in headings if "chapter-title" in (h.get("class") or [])), None)
+        title = ""
+        for h in ([chapter_head] if chapter_head is not None else headings):
+            text = " ".join(h.get_text(" ", strip=True).split())
+            if text:
+                title = text
+                break
+        if not title and soup.title and soup.title.string:
+            title = " ".join(str(soup.title.string).strip().split())
+
+        # 卷名：只在没有显式 chapter-title 时从「第X卷 / Volume X」标题推断
+        vol = ""
+        if chapter_head is None:
+            for h in headings:
+                text = " ".join(h.get_text(" ", strip=True).split())
+                if _VOL_RE.match(text):
+                    vol = text
+                    break
+
+        # 标题节点从正文里移除，避免新书里章名重复一遍
+        if title:
+            target = "".join(title.split())
+            for h in headings:
+                if "".join(h.get_text(" ", strip=True).split()) == target:
+                    h.decompose()
+                    break
+
+        # <br/> 换成换行文本；<img> 换成插图标记
+        for br in list(soup.find_all("br")):
+            br.replace_with(NavigableString("\n"))
+        for img in list(soup.find_all("img")):
+            data = _image_bytes(str(img.get("src") or ""), href_map)
+            if data:
+                key = "gr_%04d_%s" % (len(self._images), _image_ext(data))
+                self._images[key] = data
+                img.replace_with(NavigableString(_IMG_MARK.format(key=key)))
+            else:
+                img.decompose()
+
+        content = soup.get_text("\n", strip=True)
+        lines = [ln.rstrip() for ln in content.splitlines()]
+        # 去掉开头可能残留的重复标题行（EPUB 常把标题拆成多行）
+        if title:
+            norm = lambda s: "".join(str(s).split())
+            target = norm(title)
+            for n in range(1, min(4, len(lines)) + 1):
+                if norm("".join(lines[:n])) == target:
+                    lines = lines[n:]
+                    break
+            else:
+                if lines and norm(lines[0]) == target:
+                    lines = lines[1:]
+        # 折叠 3 行以上空行，保留段落呼吸感但不浪费版面
+        body_lines: List[str] = []
+        blank = 0
+        for line in lines:
+            if line.strip():
+                blank = 0
+                body_lines.append(line)
+            else:
+                blank += 1
+                if blank == 1:
+                    body_lines.append("")
+        body = "\n".join(body_lines).strip()
+        return title, vol, body
+
+
+def parse_external_epub(path: str) -> GuiRuleBookSource:
+    """便捷入口：解析外部 EPUB，返回可直接喂给 build_txt 的书源。"""
+    return GuiRuleBookSource(path)

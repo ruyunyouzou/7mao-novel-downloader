@@ -1260,7 +1260,7 @@ class MainWindow(QMainWindow):
         # 分组 1：书库管理（蒙德国徽）
         main_kids = []
         for k in ("nav.search", "nav.shelf", "nav.read", "nav.queue",
-                  "nav.history", "nav.statistics", "nav.settings"):
+                  "nav.history", "nav.statistics", "nav.gui_rule", "nav.settings"):
             i = idx(k)
             if i is not None:
                 main_kids.append(i)
@@ -2275,7 +2275,8 @@ class MainWindow(QMainWindow):
                      getattr(self, "calibre_view", None),
                      getattr(self, "help_view", None),
                      getattr(self, "limitations_view", None),
-                     getattr(self, "changelog_view", None)):
+                     getattr(self, "changelog_view", None),
+                     getattr(self, "gui_rule_view", None)):
             retranslate = getattr(view, "retranslate", None)
             if callable(retranslate):
                 try:

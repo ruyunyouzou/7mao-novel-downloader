@@ -1,0 +1,353 @@
+# -*- coding: utf-8 -*-
+"""GUI规则功能离线回归：外部乱 EPUB → 本软件 EPUB 规则重建。
+
+全程不访问网络：用 ebooklib 现场造一本带外部 CSS / 章题图 / 章尾图 /
+正文插图的「乱 EPUB」，验证解析层丢弃装饰、保留正文与插图，
+以及 build_txt 重建后题图尾图/字体/对话高亮全部按 GUI 规则重新注入。
+"""
+
+from __future__ import annotations
+
+import io
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from PIL import Image  # noqa: E402
+
+PNG_BYTES = None
+
+
+def _png() -> bytes:
+    global PNG_BYTES
+    if PNG_BYTES is None:
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 4), (200, 30, 30)).save(buf, format="PNG")
+        PNG_BYTES = buf.getvalue()
+    return PNG_BYTES
+
+
+def _make_messy_epub(path: Path) -> None:
+    """造一本典型的「乱」EPUB：外部样式 + 章题图 + 章尾图 + 正文插图。"""
+    from ebooklib import epub
+
+    book = epub.EpubBook()
+    book.set_identifier("gui_rule_fixture_001")
+    book.set_title("外部乱书")
+    book.set_language("zh-CN")
+    book.add_author("外部作者")
+    book.set_cover("cover.png", _png())
+
+    # 外部 CSS：酸性绿背景 + 红色字，重建后必须彻底消失
+    css = epub.EpubItem(
+        uid="external_css", file_name="styles/external.css",
+        media_type="text/css",
+        content=b"body { background: lime; color: red; } .weird { font-size: 99px; }",
+    )
+    book.add_item(css)
+
+    img = epub.EpubItem(
+        uid="inner_img", file_name="Images/inner.png",
+        media_type="image/png", content=_png(),
+    )
+    book.add_item(img)
+
+    c1 = epub.EpubHtml(title="第一章 外部书", file_name="chap1.xhtml", lang="zh-CN")
+    c1.add_item(css)
+    c1.content = """<html><head><title>第一章 外部书</title></head><body>
+<div class="chapter-hero"><p>DECOR_HERO_TEXT</p></div>
+<h1>第一章 外部书</h1>
+<p>这是第一段正文。</p>
+<p><img src="Images/inner.png" alt="正文插图"/></p>
+<p>这是第二段正文。</p>
+<div class="chapter-tail"><p>DECOR_TAIL_TEXT</p></div>
+</body></html>"""
+    book.add_item(c1)
+
+    c2 = epub.EpubHtml(title="第二章 继续", file_name="chap2.xhtml", lang="zh-CN")
+    c2.add_item(css)
+    c2.content = """<html><head><title>第二章 继续</title></head><body>
+<div class="chapter-header-img"><p>DECOR_HERO_TEXT_2</p></div>
+<h2>第二章 继续</h2>
+<p>第二章的正文内容。</p>
+<div class="chapter-footer-img"><p>DECOR_TAIL_TEXT_2</p></div>
+</body></html>"""
+    book.add_item(c2)
+
+    book.toc = (c1, c2)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = ["nav", c1, c2]
+    epub.write_epub(str(path), book)
+
+
+@pytest.fixture()
+def messy_epub(tmp_path: Path) -> Path:
+    path = tmp_path / "乱书.epub"
+    _make_messy_epub(path)
+    return path
+
+
+# ---------------------------------------------------------------- 解析层
+def test_parse_external_epub_keeps_content_drops_decor(messy_epub: Path) -> None:
+    from gui.gui_rule_epub import parse_external_epub
+
+    source = parse_external_epub(str(messy_epub))
+    assert source._title == "外部乱书"
+    assert source._author == "外部作者"
+    assert source.chapter_count == 2
+    assert source.cover_bytes.startswith(b"\x89PNG")
+
+    catalog = source.fetch_catalog("", None)
+    assert catalog[0]["title"] == "第一章 外部书"
+    assert catalog[1]["title"] == "第二章 继续"
+
+    body1 = source.chapter_text(None, catalog[0], None, None)
+    # 正文保留
+    assert "这是第一段正文" in body1
+    assert "这是第二段正文" in body1
+    # 外部装饰题图/尾图被丢弃
+    assert "DECOR_HERO_TEXT" not in body1
+    assert "DECOR_TAIL_TEXT" not in body1
+    # 正文插图转成 GUI规则标记，且字节可取
+    assert "[[WENKU8IMG:" in body1
+    marks = [p.split("]]")[0] for p in body1.split("[[WENKU8IMG:")[1:]]
+    assert marks and all(source.get_image(m) for m in marks)
+    assert source.get_image(marks[0]).startswith(b"\x89PNG")
+
+    body2 = source.chapter_text(None, catalog[1], None, None)
+    assert "第二章的正文内容" in body2
+    assert "DECOR_HERO_TEXT_2" not in body2
+    assert "DECOR_TAIL_TEXT_2" not in body2
+
+
+def test_parse_missing_file_raises(tmp_path: Path) -> None:
+    from gui.gui_rule_epub import parse_external_epub
+
+    with pytest.raises(ValueError, match="EPUB 文件不存在"):
+        parse_external_epub(str(tmp_path / "nope.epub"))
+
+
+# ---------------------------------------------------------------- 重建闭环
+def test_build_txt_rebuilds_with_gui_rules(messy_epub: Path, tmp_path: Path) -> None:
+    from ebooklib import ITEM_DOCUMENT, ITEM_IMAGE, epub
+
+    from gui.gui_rule_epub import parse_external_epub
+    from gui.qimao_core import build_txt
+
+    source = parse_external_epub(str(messy_epub))
+    out = tmp_path / "out"
+    result = build_txt(
+        book_id="gui_rule_test", save_path=str(out), fmt="epub",
+        title_hint="外部乱书", source=source,
+        chapter_font="builtin:mashan", volume_font="builtin:zhimang",
+        colorize_dialogue=True, chapter_hero=False, chapter_tail=False,
+        smart_art=False,
+    )
+    target = Path(result["file_path"])
+    assert target.exists() and target.suffix == ".epub"
+
+    rebuilt = epub.read_epub(str(target))
+    html_text = ""
+    for it in rebuilt.get_items_of_type(ITEM_DOCUMENT):
+        html_text += it.get_content().decode("utf-8", "ignore")
+    # 新书用 GUI规则的章标题类与对话着色 span
+    assert "chapter-title" in html_text
+    assert "这是第一段正文" in html_text
+    assert "DECOR_HERO_TEXT" not in html_text
+    assert "DECOR_TAIL_TEXT" not in html_text
+
+    # 外部 CSS 消失：新书 CSS 里不应有 acid green
+    css_text = ""
+    for it in rebuilt.get_items():
+        if str(it.get_name()).endswith(".css"):
+            css_text += it.get_content().decode("utf-8", "ignore")
+    assert "lime" not in css_text
+    assert "99px" not in css_text
+
+    # 正文插图被内嵌成 EPUB 图片条目
+    img_names = [str(it.get_name()) for it in rebuilt.get_items_of_type(ITEM_IMAGE)]
+    assert any("w8img" in n for n in img_names), img_names
+
+
+# ---------------------------------------------------------------- 内核
+def test_downloader_forces_epub_and_reports_source(messy_epub: Path, tmp_path: Path) -> None:
+    from plugins.gui_rule_plugin import GuiRuleDownloader
+
+    downloader = GuiRuleDownloader()
+    assert downloader.supports({"source": "gui_rule"})
+    assert not downloader.supports({"source": "qimao"})
+
+    # 即便调用方传 fmt=txt，内核也必须只出 EPUB
+    result = downloader.download(
+        book_id="gui_rule_test", save_path=str(tmp_path / "out"),
+        fmt="txt", gui_rule_path=str(messy_epub), title="外部乱书",
+        chapter_hero=False, chapter_tail=False, smart_art=False,
+    )
+    assert result.success, result.message
+    assert result.file_path.endswith(".epub")
+    assert result.extra["source"] == "gui_rule"
+    assert result.extra["format"] == "epub"
+    assert result.extra["gui_rule"] is True
+
+
+def test_downloader_bad_input_returns_failure(tmp_path: Path) -> None:
+    from plugins.gui_rule_plugin import GuiRuleDownloader
+
+    result = GuiRuleDownloader().download(
+        book_id="bad", save_path=str(tmp_path),
+        gui_rule_path=str(tmp_path / "missing.epub"),
+    )
+    assert not result.success
+    assert "解析外部 EPUB 失败" in result.message
+
+
+# ---------------------------------------------------------------- UI 接线
+def test_dialog_fixed_fmt_locks_epub() -> None:
+    from gui.download_dialog import DownloadDialog
+
+    dlg = DownloadDialog(
+        {"title": "外部乱书", "source": "gui_rule"},
+        fmt="epub", fixed_fmt="epub",
+    )
+    try:
+        assert dlg.format() == "epub"
+        assert not dlg.fmt_combo.isEnabled()
+        # EPUB 排版选项仍在（这正是 GUI规则要复用的那套规则）
+        opts = dlg.options()
+        for key in ("chapter_font", "volume_font", "chapter_color", "volume_color",
+                    "colorize_dialogue", "smart_art", "chapter_hero", "chapter_tail"):
+            assert key in opts
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_gui_rule_page_adds_and_queues_epubs(messy_epub: Path, monkeypatch) -> None:
+    """独立导航页：添加 EPUB → 入队重建（只做 EPUB，选项透传）。"""
+    from gui.datastore import DataStore
+    from gui.views.gui_rule_view import GuiRuleView
+
+    class FakeQueue:
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, book, save_path, fmt, options=None):
+            self.tasks.append((book, save_path, fmt, options or {}))
+
+    class FakeTabs:
+        def setCurrentWidget(self, widget):
+            pass
+
+    class FakeMainWindow:
+        def __init__(self):
+            self.store = DataStore()
+            self.queue_view = FakeQueue()
+            self.tabs = FakeTabs()
+
+        def resolve_save_dir(self, source=""):
+            return "/tmp/gui_rule_out"
+
+    mw = FakeMainWindow()
+    view = GuiRuleView(mw)
+    try:
+        import gui.views.gui_rule_view as grv
+        monkeypatch.setattr(
+            grv._fd, "open_files", lambda *a, **k: [str(messy_epub), str(messy_epub)])
+
+        view.add_epubs()
+        # 去重：同一路径只入列一次
+        assert len(view._paths) == 1
+        assert view.btn_start.isEnabled()
+
+        view.start_rebuild()
+        assert len(mw.queue_view.tasks) == 1
+        book, save_path, fmt, options = mw.queue_view.tasks[0]
+        assert book["source"] == "gui_rule"
+        assert fmt == "epub"
+        assert options["gui_rule_path"] == str(messy_epub)
+        for key in ("chapter_font", "volume_font", "colorize_dialogue",
+                    "smart_art", "chapter_hero", "chapter_tail"):
+            assert key in options
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+def test_gui_rule_page_theme_and_retranslate(tmp_path: Path) -> None:
+    """美化后的页面：跟随深浅主题重绘，语言切换刷新全部文案。"""
+    from gui.datastore import DataStore
+    from gui.views.gui_rule_view import GuiRuleView
+
+    class FakeMainWindow:
+        def __init__(self, base):
+            self.store = DataStore(str(base))
+            self.queue_view = None
+            self.tabs = None
+
+    mw = FakeMainWindow(tmp_path)
+    view = GuiRuleView(mw)
+    try:
+        mw.store.settings_set("theme_mode", "dark")
+        view.apply_colors()
+        dark_qss = view.styleSheet()
+        dark_page = view._palette_data["page"]
+
+        mw.store.settings_set("theme_mode", "light")
+        view.apply_colors()
+        assert view.styleSheet() != dark_qss
+        assert view._palette_data["page"] != dark_page
+        assert view._palette_data["page"] == "#f4f2f7"
+
+        # 语言切换后，Hero / 步骤标题 / 空状态 / 按钮文案均被刷新
+        view.retranslate()
+        for widget in (view.hero_title, view.hero_sub, view.step1, view.step2,
+                       view.empty_hint, view.tip,
+                       view.btn_add, view.btn_remove, view.btn_clear,
+                       view.btn_options, view.btn_start):
+            assert widget.text(), "存在未刷新的空文案"
+        assert len(view.hero_badges) == 3
+        assert all(b.text() for b in view.hero_badges)
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+def test_gui_rule_plugin_declares_nav() -> None:
+    """插件注册独立导航页，并声明 nav.gui_rule 键。"""
+    from gui.datastore import DataStore
+    from gui.plugin.base import NAV_KEY_PROPERTY
+    from plugins.gui_rule_plugin import GuiRulePlugin
+
+    class FakeMainWindow:
+        def __init__(self):
+            self.store = DataStore()
+
+    mw = FakeMainWindow()
+    views = GuiRulePlugin().register_tabs(mw)
+    try:
+        assert len(views) == 1
+        view = views[0]
+        assert view.property(NAV_KEY_PROPERTY) == "nav.gui_rule"
+        assert mw.gui_rule_view is view
+    finally:
+        for view in views:
+            view.close()
+            view.deleteLater()
+
+
+def test_plugin_manager_discovers_gui_rule_downloader() -> None:
+    from gui.plugin.manager import PluginManager
+
+    pm = PluginManager(str(Path(__file__).resolve().parents[1] / "src" / "plugins"))
+    pm.load_all()
+    try:
+        d = pm.get_downloader({"source": "gui_rule"})
+        # 插件由 importlib 以独立模块名加载，不能用测试侧 import 的类做 isinstance
+        assert type(d).__name__ == "GuiRuleDownloader"
+        assert d.source_key == "gui_rule"
+    finally:
+        pm.unload_all()

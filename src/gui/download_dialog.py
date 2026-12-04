@@ -424,7 +424,8 @@ class DownloadDialog(QDialog):
                  colorize_dialogue: bool = True, smart_art: bool = True,
                  chapter_hero: bool = False, hero_mode: str = "rotate",
                  hero_fixed: str = "", chapter_tail: bool = False,
-                 tail_mode: str = "rotate", tail_fixed: str = "") -> None:
+                 tail_mode: str = "rotate", tail_fixed: str = "",
+                 fixed_fmt: str = "") -> None:
         super().__init__(parent)
         # 兼容旧数据：七猫书（尤其书架/历史里的旧条目）常无 source 字段，
         # 而下载内核本就把空 source 当作 qimao（见 qimao 插件 source 兜底）。
@@ -482,7 +483,8 @@ class DownloadDialog(QDialog):
         badges.setSpacing(6)
         src = str(book.get("source", "") or "")
         src_badge = QLabel({"wenku8": "文库8", "fanqie": "番茄", "qimao": "七猫",
-                            "bilinovel": "哔哩"}.get(src, src or "书籍"))
+                            "bilinovel": "哔哩", "gui_rule": tr("shelf.gui_rule")
+                            }.get(src, src or "书籍"))
         src_badge.setObjectName("dlBadgeSrc")
         badges.addWidget(src_badge)
         if book.get("chapter_count"):
@@ -499,7 +501,8 @@ class DownloadDialog(QDialog):
 
         # 格式
         row_fmt = QHBoxLayout()
-        row_fmt.addWidget(QLabel(tr("dlg.format")))
+        fmt_label = QLabel(tr("dlg.format"))
+        row_fmt.addWidget(fmt_label)
         self.fmt_combo = QComboBox()
         self.fmt_combo.addItems(["txt", "chapter", "epub"])
         idx = self.fmt_combo.findText(fmt)
@@ -508,6 +511,12 @@ class DownloadDialog(QDialog):
         row_fmt.addWidget(self.fmt_combo)
         row_fmt.addStretch()
         lay.addLayout(row_fmt)
+        # GUI规则：只做 EPUB，与 TXT 无关 → 锁死格式并解释原因，
+        # 不给用户「选了 TXT 却仍出 EPUB」的错觉。其余调用方零影响。
+        if fixed_fmt:
+            self.fmt_combo.setCurrentText(fixed_fmt)
+            self.fmt_combo.setEnabled(False)
+            fmt_label.setText(tr("dlg.fixed_fmt_tip"))
 
         # 章节范围
         self.range_check = QCheckBox(tr("dlg.range_check"))
