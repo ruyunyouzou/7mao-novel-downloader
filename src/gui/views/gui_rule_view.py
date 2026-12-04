@@ -299,16 +299,24 @@ class GuiRuleView(QWidget):
         """打开公共下载选项对话框，仅这一次重建生效。"""
         from PySide6.QtWidgets import QDialog
         from ..download_dialog import DownloadDialog
+        from ..gui_rule_epub import extract_epub_cover_file
         from ..qimao_core import CHAPTER_TITLE_COLOR, VOLUME_TITLE_COLOR
 
         if not self._paths:
             QMessageBox.information(self, tr("common.tip"), tr("gui_rule.select_epub"))
             return
+        # 原书封面先落到缓存：弹窗头图卡与封面分组直接预览这张图。
+        # 只读 ZIP 元信息，不解析正文，所以不会把打开选项变慢。
+        try:
+            original_cover = extract_epub_cover_file(self._paths[0])
+        except Exception:  # noqa: BLE001
+            original_cover = ""
         gs = self.store
         dlg = DownloadDialog(
             {"title": os.path.splitext(os.path.basename(self._paths[0]))[0],
              "source": "gui_rule"},
             fmt="epub", fixed_fmt="epub", allow_cover=True,
+            initial_cover_path=original_cover,
             template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
             chapter_font=str(gs.settings_get("epub_chapter_font", "builtin:mashan")
                              or "builtin:mashan"),

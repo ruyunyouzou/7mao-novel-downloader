@@ -24,9 +24,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import posixpath
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from typing import Any, Dict, List, Tuple
 
 from .qimao_core import BookSource
@@ -166,6 +169,162 @@ def _is_decor_img(src: str) -> bool:
     return any(key in name for key in _DECOR_IMG_KEYS)
 
 
+def _looks_like_image(data: bytes) -> bool:
+    """只认常见图片魔数，避免把 XHTML/拦截页当封面写进缓存。"""
+    if not data:
+        return False
+    return (data.startswith(b"\xff\xd8\xff")
+            or data.startswith(b"\x89PNG\r\n\x1a\n")
+            or data[:6] in (b"GIF87a", b"GIF89a")
+            or (len(data) >= 12 and data[8:12] == b"WEBP"))
+
+
+def _cover_ext(data: bytes) -> str:
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if data.startswith(b"\x89PNG"):
+        return ".png"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if len(data) >= 12 and data[8:12] == b"WEBP":
+        return ".webp"
+    return ".img"
+
+
+def _opf_image_href(zf: zipfile.ZipFile, opf_path: str) -> str:
+    """从 EPUB 的 OPF manifest 里挑封面图 href，不解析任何正文 XHTML。"""
+    try:
+        root = ET.fromstring(zf.read(opf_path))
+    except Exception:  # noqa: BLE001
+        return ""
+
+    meta_cover_id = ""
+    images: Dict[str, str] = {}
+    all_items: Dict[str, str] = {}
+    for node in root.iter():
+        tag = node.tag.rsplit("}", 1)[-1].lower()
+        attrs = {k.rsplit("}", 1)[-1].lower(): v for k, v in node.attrib.items()}
+        if tag == "meta" and attrs.get("name", "").lower() in ("cover", "cover-image"):
+            meta_cover_id = str(attrs.get("content", "") or "")
+        elif tag == "item":
+            item_id = str(attrs.get("id", "") or "")
+            href = str(attrs.get("href", "") or "")
+            media = str(attrs.get("media-type", "") or "").lower()
+            all_items[item_id] = href
+            if media.startswith("image/") or re.search(
+                    r"\.(jpe?g|png|gif|webp|bmp)$", href, re.I):
+                images[item_id] = href
+
+    # 1) 标准 OPF: <meta name="cover" content="cover-img-id"/>
+    if meta_cover_id in images:
+        return images[meta_cover_id]
+    if meta_cover_id in all_items:
+        return all_items[meta_cover_id]
+
+    # 2) 常见 id（用户上传书就是 id="cover.jpg"，旧代码只认 cover-img）
+    for item_id in ("cover-img", "cover-image", "coverimage", "cover",
+                    "cover.jpg", "cover.jpeg", "cover.png", "coverimg", "gr-cover"):
+        if item_id in images:
+            return images[item_id]
+
+    # 3) 文件名兜底：cover.jpg 优先于 cover~slim.jpg / back*.jpg
+    def score(href: str) -> Tuple[int, str]:
+        name = posixpath.basename(unquote_safe(href)).lower()
+        if re.fullmatch(r"cover\.(jpe?g|png|gif|webp|bmp)", name):
+            return (0, name)
+        if "cover" in name and "slim" not in name:
+            return (1, name)
+        if "cover" in name:
+            return (2, name)
+        return (9, name)
+
+    if images:
+        return sorted(images.values(), key=score)[0]
+    return ""
+
+
+def _zip_member(zf: zipfile.ZipFile, opf_path: str, href: str) -> str:
+    """把 OPF 里的相对 href 解析成 zip 成员名，带文件名兜底。"""
+    clean = unquote_safe(str(href or "").split("#", 1)[0].split("?", 1)[0]).lstrip("/")
+    if not clean:
+        return ""
+    member = posixpath.normpath(
+        clean if clean.startswith("..") else posixpath.join(posixpath.dirname(opf_path), clean))
+    names = zf.namelist()
+    if member in names:
+        return member
+    if clean in names:
+        return clean
+    base = posixpath.basename(member).lower()
+    for name in names:
+        if posixpath.basename(name).lower() == base:
+            return name
+    return ""
+
+
+def extract_epub_cover_bytes(epub_path: str) -> bytes:
+    """轻量读取外部 EPUB 封面字节：只读 ZIP 元信息，不解析正文，不阻塞重建。
+
+    用户上传书没有 ``DC:cover`` meta，封面条目 id 也是 ``cover.jpg`` 而非
+    ``cover-img``；这里按 OPF meta → 常见 id → 文件名 → 任意图片的顺序兜底。
+    """
+    path = os.path.abspath(str(epub_path or ""))
+    if not path or not os.path.isfile(path):
+        return b""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = zf.namelist()
+            if "META-INF/container.xml" not in names:
+                return b""
+            try:
+                root = ET.fromstring(zf.read("META-INF/container.xml"))
+                opf_path = ""
+                for node in root.iter():
+                    if node.tag.rsplit("}", 1)[-1].lower() == "rootfile":
+                        opf_path = str(node.attrib.get("full-path", "") or "")
+                        break
+            except Exception:  # noqa: BLE001
+                opf_path = ""
+            if not opf_path:
+                opf_path = next((n for n in names if n.lower().endswith(".opf")), "")
+            if not opf_path or opf_path not in names:
+                return b""
+
+            href = _opf_image_href(zf, opf_path)
+            if not href:
+                return b""
+            member = _zip_member(zf, opf_path, href)
+            if not member:
+                return b""
+            data = zf.read(member) or b""
+            return data if _looks_like_image(data) else b""
+    except Exception:  # noqa: BLE001
+        return b""
+
+
+def extract_epub_cover_file(epub_path: str, cache_dir: str = "") -> str:
+    """把外部 EPUB 封面落到持久缓存文件，供弹窗预览/清晰化/重建复用。"""
+    data = extract_epub_cover_bytes(epub_path)
+    if not _looks_like_image(data):
+        return ""
+    root = str(cache_dir or "").strip() or os.path.join(
+        os.path.expanduser("~"), ".qimao_gui", "gui_rule_cover")
+    try:
+        os.makedirs(root, exist_ok=True)
+        path = os.path.abspath(str(epub_path or ""))
+        st = os.stat(path)
+        key = hashlib.sha1(
+            f"{path}|{st.st_size}|{getattr(st, 'st_mtime_ns', 0)}".encode("utf-8")
+        ).hexdigest()[:16]
+        out = os.path.join(root, f"{key}{_cover_ext(data)}")
+        if not os.path.isfile(out):
+            with open(out, "wb") as fh:
+                fh.write(data)
+        return out
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class GuiRuleBookSource(BookSource):
     """本地 EPUB 书源：把外部书的内容喂给统一 EPUB 渲染器。
 
@@ -239,40 +398,40 @@ class GuiRuleBookSource(BookSource):
         self._author = ", ".join(creators)
         self._intro = _first_meta(book, "DC", "description")
 
-        # 封面：ebooklib 的 set_cover() 生成的是 ITEM_COVER(10) 而非
-        # ITEM_IMAGE(1)，且 id 为 cover-img；id=cover 反而可能是封面 XHTML 页。
-        # 因此按 media_type 判定图片条目，再按 id / 文件名挑封面。
-        all_items = list(book.get_items())
-        image_items = [
-            it for it in all_items
-            if str(getattr(it, "media_type", "") or "").startswith("image/")
-        ]
-        cover_item = None
-        for cid in ("cover-img", "cover-image", "coverimage", "cover"):
-            try:
-                candidate = book.get_item_with_id(cid)
-            except Exception:  # noqa: BLE001
-                candidate = None
-            if candidate is not None and str(
-                    getattr(candidate, "media_type", "") or "").startswith("image/"):
-                cover_item = candidate
-                break
-        if cover_item is None:
-            for it in image_items:
-                if "cover" in str(it.get_name() or "").lower():
-                    cover_item = it
+        # 封面：优先走轻量 OPF 提取器（与规则设置弹窗头图卡同一套判据）。
+        # 它同时兼容标准 cover-img、用户上传书的 id=cover.jpg，以及没有
+        # DC:cover meta 的常见野生 EPUB；失败再用 ebooklib 做兜底。
+        self._cover_bytes = extract_epub_cover_bytes(self.path)
+        if not self._cover_bytes:
+            all_items = list(book.get_items())
+            image_items = [
+                it for it in all_items
+                if str(getattr(it, "media_type", "") or "").startswith("image/")
+            ]
+            cover_item = None
+            for cid in ("cover-img", "cover-image", "coverimage", "cover",
+                        "cover.jpg", "cover.jpeg", "cover.png"):
+                try:
+                    candidate = book.get_item_with_id(cid)
+                except Exception:  # noqa: BLE001
+                    candidate = None
+                if candidate is not None and str(
+                        getattr(candidate, "media_type", "") or "").startswith("image/"):
+                    cover_item = candidate
                     break
-        if cover_item is None and image_items:
-            cover_item = image_items[0]
-        if cover_item is not None:
-            try:
-                raw = cover_item.get_content() or b""
-                if raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG") \
-                        or raw[:6] in (b"GIF87a", b"GIF89a") \
-                        or (len(raw) >= 12 and raw[8:12] == b"WEBP"):
-                    self._cover_bytes = raw
-            except Exception:  # noqa: BLE001
-                self._cover_bytes = b""
+            if cover_item is None:
+                for it in image_items:
+                    if "cover" in str(it.get_name() or "").lower():
+                        cover_item = it
+                        break
+            if cover_item is None and image_items:
+                cover_item = image_items[0]
+            if cover_item is not None:
+                try:
+                    raw = cover_item.get_content() or b""
+                    self._cover_bytes = raw if _looks_like_image(raw) else b""
+                except Exception:  # noqa: BLE001
+                    self._cover_bytes = b""
 
         href_map = _build_href_map(book)
 

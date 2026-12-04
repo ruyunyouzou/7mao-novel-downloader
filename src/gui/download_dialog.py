@@ -425,7 +425,8 @@ class DownloadDialog(QDialog):
                  chapter_hero: bool = False, hero_mode: str = "rotate",
                  hero_fixed: str = "", chapter_tail: bool = False,
                  tail_mode: str = "rotate", tail_fixed: str = "",
-                 fixed_fmt: str = "", allow_cover: bool = False) -> None:
+                 fixed_fmt: str = "", allow_cover: bool = False,
+                 initial_cover_path: str = "") -> None:
         super().__init__(parent)
         # 兼容旧数据：七猫书（尤其书架/历史里的旧条目）常无 source 字段，
         # 而下载内核本就把空 source 当作 qimao（见 qimao 插件 source 兜底）。
@@ -434,6 +435,9 @@ class DownloadDialog(QDialog):
         if not str(book.get("source", "") or "").strip():
             book["source"] = "qimao"
         self.book = book
+        # GUI规则外部 EPUB 的原书封面：仅用于头图卡/封面分组初始预览，
+        # 普通书源不会传，行为与旧版完全一致。
+        self._initial_cover_path = str(initial_cover_path or "")
         self.setWindowTitle(tr("dlg.title"))
         self.setObjectName("downloadDialog")  # 局部美化样式锚点
         self.setMinimumWidth(560)
@@ -822,6 +826,11 @@ class DownloadDialog(QDialog):
         self._cover_path = ""
         self._gui_rule_cover_worker = None
         if allow_cover:
+            # 原书封面先落到持久缓存，再作为本次默认封面：既能立刻预览，
+            # 也能直接复用 AI 清晰化，用户点「清除」才恢复"沿用原书封面"。
+            initial = self._initial_cover_path
+            if initial and os.path.isfile(initial) and not QPixmap(initial).isNull():
+                self._cover_path = initial
             cover_grp = QGroupBox(tr("dlg.cover_group"))
             c_lay = QVBoxLayout(cover_grp)
             c_lay.setSpacing(8)
@@ -857,6 +866,9 @@ class DownloadDialog(QDialog):
             self.cover_path_edit = QLineEdit()
             self.cover_path_edit.setReadOnly(True)
             self.cover_path_edit.setPlaceholderText(tr("dlg.cover_placeholder"))
+            if self._cover_path:
+                self.cover_path_edit.setText(self._cover_path)
+                self.btn_cover_upscale.setEnabled(True)
             c_lay.addWidget(self.cover_path_edit)
 
             # 封面展示页：选完/超分完立刻看到实际将用到的封面
@@ -869,6 +881,8 @@ class DownloadDialog(QDialog):
                 "border: 1px solid #555; border-radius: 6px; "
                 "background: #222; color: #888;")
             c_lay.addWidget(self.cover_preview)
+            if self._cover_path:
+                self._refresh_cover_preview_gui_rule()
 
             self.btn_clear_cover = QPushButton(tr("dlg.cover_clear"))
             self.btn_clear_cover.clicked.connect(self._clear_cover)
@@ -1434,12 +1448,29 @@ class DownloadDialog(QDialog):
         worker.progress.connect(on_progress)
         worker.start()
 
+    def _show_local_cover(self, path: str) -> bool:
+        """用本地图片填充头图卡；成功返回 True，失败保留首字占位。"""
+        path = str(path or "")
+        label = getattr(self, "_hero_cover", None)
+        if not path or not os.path.isfile(path) or label is None:
+            return False
+        pixmap = QPixmap(path)
+        if pixmap.isNull():
+            return False
+        label.setText("")
+        label.setPixmap(pixmap.scaled(
+            44, 60, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        return True
+
     def _start_hero_cover(self, book: Dict[str, Any], title: str) -> None:
         """异步加载头图卡封面（与书卡封面通道一致）。
 
-        文库8 只给 id 没给 cover 时，按 aid 走 App API 专用接口；
+        GUI规则等本地 EPUB 直接传 ``initial_cover_path``，不再走网络；
+        文库8 只给 id 没给 cover 时按 aid 走 App API 专用接口；
         其它书源走 book 带的 cover URL（cover_helper 智能入口）。
         """
+        if self._show_local_cover(self._initial_cover_path):
+            return
         cover_url = str(book.get("cover", "") or "")
         cover_aid = str(book.get("cover_aid", "") or "").strip()
         src = str(book.get("source", "") or "")

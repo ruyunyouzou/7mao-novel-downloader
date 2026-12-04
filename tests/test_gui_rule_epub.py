@@ -512,3 +512,117 @@ def test_hd_target_sync_includes_gui_rule() -> None:
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+# ---------------------------------------------------------------- 原封面显示
+def test_extract_cover_from_wild_epub_without_dc_cover(tmp_path: Path) -> None:
+    """用户上传书形态：无 DC:cover、封面 id=cover.jpg，也必须取到原封面。"""
+    import zipfile
+
+    from gui.gui_rule_epub import (
+        extract_epub_cover_bytes, extract_epub_cover_file, parse_external_epub,
+    )
+
+    p = tmp_path / "wild.epub"
+    cover = _png()
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", """<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>""")
+        zf.writestr("OEBPS/content.opf", """<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">wild-cover-001</dc:identifier>
+    <dc:title>野生封面书</dc:title>
+    <dc:language>zh</dc:language>
+  </metadata>
+  <manifest>
+    <item id="cover.jpg" href="Images/cover.jpg" media-type="image/png"/>
+    <item id="c1" href="Text/c1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>""")
+        zf.writestr("OEBPS/Images/cover.jpg", cover)
+        zf.writestr("OEBPS/Text/c1.xhtml", """<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第一章</h1><p>正文。</p></body></html>""")
+
+    assert extract_epub_cover_bytes(str(p)) == cover
+    cached = extract_epub_cover_file(str(p), str(tmp_path / "cache"))
+    assert cached and Path(cached).read_bytes() == cover
+    assert parse_external_epub(str(p)).cover_bytes == cover
+
+
+def test_dialog_initial_cover_shows_hero_and_preview(tmp_path: Path) -> None:
+    """传 initial_cover_path 后，头图卡与封面分组都直接显示原书封面。"""
+    from PySide6.QtGui import QPixmap
+
+    from gui.download_dialog import DownloadDialog
+
+    cover = tmp_path / "original.png"
+    cover.write_bytes(_png())
+
+    dlg = DownloadDialog(
+        {"title": "原封面书", "source": "gui_rule"},
+        fmt="epub", fixed_fmt="epub", allow_cover=True,
+        initial_cover_path=str(cover),
+    )
+    try:
+        assert isinstance(dlg._hero_cover.pixmap(), QPixmap)
+        assert not dlg._hero_cover.pixmap().isNull(), "头图卡未显示原书封面"
+        assert dlg._hero_cover.text() == ""
+        assert not dlg.cover_preview.pixmap().isNull(), "封面展示页未显示原书封面"
+        assert dlg.cover_path_edit.text() == str(cover)
+        assert dlg.btn_cover_upscale.isEnabled()
+        assert dlg.options()["cover_path"] == str(cover)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def test_gui_rule_page_passes_original_cover_to_dialog(
+        messy_epub: Path, monkeypatch) -> None:
+    """独立页打开规则设置时，把轻量提取出的原书封面交给对话框。"""
+    from PySide6.QtWidgets import QDialog
+
+    from gui.datastore import DataStore
+    from gui.views import gui_rule_view as grv
+    from gui.views.gui_rule_view import GuiRuleView
+
+    captured = {}
+
+    class FakeDialog:
+        def __init__(self, book, **kwargs):
+            captured["book"] = book
+            captured["kwargs"] = kwargs
+
+        def exec(self):
+            return QDialog.Rejected
+
+        def close(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    class FakeMainWindow:
+        def __init__(self):
+            self.store = DataStore()
+            self.queue_view = None
+            self.tabs = None
+
+    # open_options 内部是函数级 import，替换真正的模块属性即可
+    import gui.download_dialog as dd
+    monkeypatch.setattr(dd, "DownloadDialog", FakeDialog)
+
+    view = GuiRuleView(FakeMainWindow())
+    try:
+        view._paths = [str(messy_epub)]
+        view.open_options()
+        initial = captured["kwargs"].get("initial_cover_path", "")
+        assert initial and Path(initial).is_file()
+        assert Path(initial).read_bytes().startswith(b"\x89PNG")
+    finally:
+        view.close()
+        view.deleteLater()
