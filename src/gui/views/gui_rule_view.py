@@ -2,10 +2,12 @@
 """GUI规则导航页：把外部导入的乱 EPUB 用本软件的 EPUB 规则重新生成。
 
 页面职责（只做 EPUB，与 TXT 无关）：
-1. 选一本/多本外部 EPUB（可来自书架里已导入的本地书，或磁盘任意位置）；
-2. 打开与文库8/哔哩/阅读书源完全相同的下载选项对话框，配置这一次要用的
-   EPUB 规则（字体、标题颜色、对话高亮、章题图、章尾图、智能选题、章节范围）；
-3. 加入任务队列，后台由 GuiRuleDownloader 用统一 build_txt 渲染器重建。
+1. 选一本/多本外部 EPUB 进列表（可来自书架里已导入的本地书，或磁盘任意位置）；
+2. 在列表里选中一本，打开与文库8/哔哩/阅读书源完全相同的下载选项对话框，
+   配置这本书要用的 EPUB 规则（字体、标题颜色、对话高亮、章题图、章尾图、
+   智能选题、章节范围）；
+3. 点「加入队列重建（当前书）」只把选中的这一本入队，后台由 GuiRuleDownloader
+   用统一 build_txt 渲染器重建；列表里的其它书保持不动，可逐本单独处理。
 
 页面本身不做任何解析/渲染——只负责收集路径和选项，避免阻塞 UI。
 
@@ -72,7 +74,8 @@ class GuiRuleView(QWidget):
             from ..datastore import DataStore
             self.store = DataStore()
         self._paths: List[str] = []
-        self._pending_options: Optional[Dict[str, Any]] = None
+        # 每本书独立保存本次规则/封面；key 是 EPUB 路径。
+        self._options_by_path: Dict[str, Dict[str, Any]] = {}
         self._palette_data: Optional[dict] = None
         self._build_ui()
 
@@ -138,8 +141,9 @@ class GuiRuleView(QWidget):
         file_row = QHBoxLayout()
         file_row.setSpacing(12)
         self.file_list = QListWidget()
-        self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.file_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.file_list.setObjectName("guiRuleFileList")
+        self.file_list.itemSelectionChanged.connect(self._update_status)
         self.empty_hint = QLabel(tr("gui_rule.empty_hint"))
         self.empty_hint.setObjectName("guiRuleEmpty")
         self.empty_hint.setAlignment(Qt.AlignCenter)
@@ -196,6 +200,44 @@ class GuiRuleView(QWidget):
         self.apply_colors()
         self._update_status()
 
+    # ------------------------------------------------------------------ 单本配置
+    def _selected_path(self) -> str:
+        """规则设置与加入队列都只作用于当前选中的那一本书。"""
+        items = self.file_list.selectedItems()
+        if not items:
+            return ""
+        return str(items[0].data(Qt.UserRole) or "")
+
+    def _display_name(self, path: str) -> str:
+        name = os.path.basename(str(path or ""))
+        if path in self._options_by_path:
+            return f"{name}  ·  {tr('gui_rule.configured')}"
+        return name
+
+    def _update_item_label(self, path: str) -> None:
+        for i in range(self.file_list.count()):
+            item = self.file_list.item(i)
+            if str(item.data(Qt.UserRole) or "") != path:
+                continue
+            row = self.file_list.itemWidget(item)
+            if row is None:
+                continue
+            name = row.findChild(QLabel, "grName")
+            if name is not None:
+                name.setText(self._display_name(path))
+            break
+
+    def _refresh_item_labels(self) -> None:
+        for i in range(self.file_list.count()):
+            item = self.file_list.item(i)
+            path = str(item.data(Qt.UserRole) or "")
+            row = self.file_list.itemWidget(item)
+            if row is None:
+                continue
+            name = row.findChild(QLabel, "grName")
+            if name is not None:
+                name.setText(self._display_name(path))
+
     # ------------------------------------------------------------------ 文件操作
     def add_epubs(self) -> None:
         paths = list(_fd.open_files(
@@ -216,7 +258,7 @@ class GuiRuleView(QWidget):
             row_lay = QVBoxLayout(row)
             row_lay.setContentsMargins(6, 4, 6, 4)
             row_lay.setSpacing(1)
-            name = QLabel(os.path.basename(path))
+            name = QLabel(self._display_name(path))
             name.setObjectName("grName")
             detail = QLabel(path)
             detail.setObjectName("grPath")
@@ -226,6 +268,9 @@ class GuiRuleView(QWidget):
             self.file_list.setItemWidget(item, row)
             self._style_item(row)
             added += 1
+        # 导入后默认选中第一本，用户点「加入队列重建」时一眼知道会处理哪一本。
+        if added and not self.file_list.selectedItems():
+            self.file_list.setCurrentRow(0)
         self._update_status()
 
     def remove_selected(self) -> None:
@@ -235,11 +280,13 @@ class GuiRuleView(QWidget):
             path = str(item.data(Qt.UserRole) or "")
             if path in self._paths:
                 self._paths.remove(path)
+            self._options_by_path.pop(path, None)
         self._update_status()
 
     def clear_all(self) -> None:
         self.file_list.clear()
         self._paths.clear()
+        self._options_by_path.clear()
         self._update_status()
 
     def _set_status(self, text: str, ok: bool = False) -> None:
@@ -253,7 +300,15 @@ class GuiRuleView(QWidget):
     def _update_status(self) -> None:
         n = len(self._paths)
         self.file_stack.setCurrentWidget(self.file_list if n else self.empty_hint)
-        self._set_status(tr("gui_rule.file_count", n=n) if n else tr("gui_rule.empty"))
+        selected = self._selected_path()
+        if n and selected:
+            self._set_status(tr(
+                "gui_rule.file_count_selected",
+                n=n, title=os.path.basename(selected)))
+        elif n:
+            self._set_status(tr("gui_rule.select_queue"))
+        else:
+            self._set_status(tr("gui_rule.empty"))
         for btn in (self.btn_start, self.btn_options, self.btn_remove, self.btn_clear):
             btn.setEnabled(n > 0)
 
@@ -296,76 +351,90 @@ class GuiRuleView(QWidget):
             probe.deleteLater()
 
     def open_options(self) -> None:
-        """打开公共下载选项对话框，仅这一次重建生效。"""
+        """只给当前选中的一本书打开规则设置，保存结果也只作用于这本书。"""
         from PySide6.QtWidgets import QDialog
         from ..download_dialog import DownloadDialog
         from ..gui_rule_epub import extract_epub_cover_file
-        from ..qimao_core import CHAPTER_TITLE_COLOR, VOLUME_TITLE_COLOR
 
-        if not self._paths:
-            QMessageBox.information(self, tr("common.tip"), tr("gui_rule.select_epub"))
+        path = self._selected_path()
+        if not path or path not in self._paths:
+            QMessageBox.information(self, tr("common.tip"), tr("gui_rule.select_one"))
             return
-        # 原书封面先落到缓存：弹窗头图卡与封面分组直接预览这张图。
-        # 只读 ZIP 元信息，不解析正文，所以不会把打开选项变慢。
-        try:
-            original_cover = extract_epub_cover_file(self._paths[0])
-        except Exception:  # noqa: BLE001
-            original_cover = ""
-        gs = self.store
+
+        # 已单独设置过这本书时，重新打开要带回它自己的选项/封面；
+        # 否则从全局默认开始，保证与常规下载同源。
+        base = self._default_options()
+        saved = dict(self._options_by_path.get(path) or {})
+        opts: Dict[str, Any] = dict(base)
+        opts.update(saved)
+
+        initial_cover = str(opts.get("cover_path") or "")
+        if not (initial_cover and os.path.isfile(initial_cover)):
+            # 原书封面先落到缓存：弹窗头图卡与封面分组直接预览这张图。
+            # 只读 ZIP 元信息，不解析正文，所以不会把打开选项变慢。
+            try:
+                initial_cover = extract_epub_cover_file(path)
+            except Exception:  # noqa: BLE001
+                initial_cover = ""
+
         dlg = DownloadDialog(
-            {"title": os.path.splitext(os.path.basename(self._paths[0]))[0],
+            {"title": os.path.splitext(os.path.basename(path))[0],
              "source": "gui_rule"},
             fmt="epub", fixed_fmt="epub", allow_cover=True,
-            initial_cover_path=original_cover,
-            template=str(gs.settings_get("filename_template", "{title}") or "{title}"),
-            chapter_font=str(gs.settings_get("epub_chapter_font", "builtin:mashan")
-                             or "builtin:mashan"),
-            volume_font=str(gs.settings_get("epub_volume_font", "builtin:zhimang")
-                            or "builtin:zhimang"),
-            chapter_color=str(gs.settings_get("epub_chapter_color", CHAPTER_TITLE_COLOR)
-                              or CHAPTER_TITLE_COLOR),
-            volume_color=str(gs.settings_get("epub_volume_color", VOLUME_TITLE_COLOR)
-                             or VOLUME_TITLE_COLOR),
-            colorize_dialogue=bool(gs.settings_get("epub_colorize_dialogue", True)),
-            smart_art=bool(gs.settings_get("epub_smart_art", True)),
-            chapter_hero=bool(gs.settings_get("epub_chapter_hero", False)),
-            hero_mode=str(gs.settings_get("epub_hero_mode", "rotate") or "rotate"),
-            hero_fixed=str(gs.settings_get("epub_hero_fixed", "") or ""),
-            chapter_tail=bool(gs.settings_get("epub_chapter_tail", False)),
-            tail_mode=str(gs.settings_get("epub_tail_mode", "rotate") or "rotate"),
-            tail_fixed=str(gs.settings_get("epub_tail_fixed", "") or ""),
+            initial_cover_path=initial_cover,
+            template=str(opts.get("filename_template") or "{title}"),
+            chapter_font=str(opts.get("chapter_font") or "builtin:mashan"),
+            volume_font=str(opts.get("volume_font") or "builtin:zhimang"),
+            chapter_color=str(opts.get("chapter_color") or ""),
+            volume_color=str(opts.get("volume_color") or ""),
+            colorize_dialogue=bool(opts.get("colorize_dialogue", True)),
+            smart_art=bool(opts.get("smart_art", True)),
+            chapter_hero=bool(opts.get("chapter_hero", False)),
+            hero_mode=str(opts.get("hero_mode") or "rotate"),
+            hero_fixed=str(opts.get("hero_fixed") or ""),
+            chapter_tail=bool(opts.get("chapter_tail", False)),
+            tail_mode=str(opts.get("tail_mode") or "rotate"),
+            tail_fixed=str(opts.get("tail_fixed") or ""),
         )
         if dlg.exec() == QDialog.Accepted:
-            self._pending_options = dlg.options()
-            self._set_status(tr("gui_rule.options_ready"))
+            self._options_by_path[path] = dlg.options()
+            self._update_item_label(path)
+            self._set_status(
+                tr("gui_rule.options_ready_for",
+                   title=os.path.basename(path)), ok=True)
 
     def start_rebuild(self) -> None:
-        """把选中的 EPUB 全部入队；后台由 GUI规则内核渲染。"""
+        """只把当前选中的一本书入队；列表里的其它书保持原样。"""
         queue = getattr(self.mw, "queue_view", None)
         if queue is None:
             QMessageBox.information(self, tr("common.tip"), tr("gui_rule.queue_missing"))
             return
-        if not self._paths:
-            QMessageBox.information(self, tr("common.tip"), tr("gui_rule.select_epub"))
+
+        path = self._selected_path()
+        if not path or path not in self._paths:
+            QMessageBox.information(self, tr("common.tip"), tr("gui_rule.select_queue"))
             return
 
-        options = dict(getattr(self, "_pending_options", None) or self._default_options())
+        defaults = self._default_options()
         save_dir = self.mw.resolve_save_dir("gui_rule")
-        count = 0
-        for path in self._paths:
-            book = {
-                "id": path,
-                "title": os.path.splitext(os.path.basename(path))[0],
-                "author": "",
-                "source": "gui_rule",
-            }
-            one = dict(options)
-            one["gui_rule_path"] = path
-            queue.add_task(book, save_dir, "epub", options=one)
-            count += 1
-        self._pending_options = None
+        book = {
+            "id": path,
+            "title": os.path.splitext(os.path.basename(path))[0],
+            "author": "",
+            "source": "gui_rule",
+        }
+        # 只用这一本自己的规则；没单独设置过才用全局默认。
+        one = dict(defaults)
+        one.update(self._options_by_path.get(path) or {})
+        one["gui_rule_path"] = path
+        queue.add_task(book, save_dir, "epub", options=one)
+
+        # 这本书已入队，清掉它这次的单独配置；其它书的配置保留，方便逐本处理。
+        self._options_by_path.pop(path, None)
+        self._update_item_label(path)
         self.tabs_to_queue()
-        self._set_status(tr("gui_rule.queued", n=count), ok=True)
+        self._set_status(tr("gui_rule.queued_one", title=os.path.basename(path)),
+                         ok=True)
 
     def tabs_to_queue(self) -> None:
         tabs = getattr(self.mw, "tabs", None)
@@ -485,4 +554,5 @@ class GuiRuleView(QWidget):
         self.btn_clear.setText(tr("gui_rule.clear"))
         self.btn_options.setText(tr("gui_rule.options"))
         self.btn_start.setText(tr("gui_rule.start"))
+        self._refresh_item_labels()
         self._update_status()

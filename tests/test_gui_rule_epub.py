@@ -584,7 +584,8 @@ def test_dialog_initial_cover_shows_hero_and_preview(tmp_path: Path) -> None:
 def test_gui_rule_page_passes_original_cover_to_dialog(
         messy_epub: Path, monkeypatch) -> None:
     """独立页打开规则设置时，把轻量提取出的原书封面交给对话框。"""
-    from PySide6.QtWidgets import QDialog
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog, QListWidgetItem
 
     from gui.datastore import DataStore
     from gui.views import gui_rule_view as grv
@@ -596,6 +597,9 @@ def test_gui_rule_page_passes_original_cover_to_dialog(
         def __init__(self, book, **kwargs):
             captured["book"] = book
             captured["kwargs"] = kwargs
+
+        def options(self):
+            return {}
 
         def exec(self):
             return QDialog.Rejected
@@ -619,10 +623,132 @@ def test_gui_rule_page_passes_original_cover_to_dialog(
     view = GuiRuleView(FakeMainWindow())
     try:
         view._paths = [str(messy_epub)]
+        item = QListWidgetItem()
+        item.setData(Qt.UserRole, str(messy_epub))
+        view.file_list.addItem(item)
+        item.setSelected(True)
         view.open_options()
         initial = captured["kwargs"].get("initial_cover_path", "")
         assert initial and Path(initial).is_file()
         assert Path(initial).read_bytes().startswith(b"\x89PNG")
+    finally:
+        view.close()
+        view.deleteLater()
+
+
+def test_gui_rule_options_are_per_book(messy_epub: Path, tmp_path: Path,
+                                       monkeypatch) -> None:
+    """规则设置和加入队列都只作用于选中书：逐本处理，不批量入队。"""
+    import shutil
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QDialog, QLabel
+
+    from gui.datastore import DataStore
+    from gui.i18n import tr
+    from gui.views import gui_rule_view as grv
+    from gui.views.gui_rule_view import GuiRuleView
+
+    second = tmp_path / "第二本.epub"
+    shutil.copyfile(messy_epub, second)
+
+    class FakeQueue:
+        def __init__(self):
+            self.tasks = []
+
+        def add_task(self, book, save_path, fmt, options=None):
+            self.tasks.append((book, save_path, fmt, options or {}))
+
+    class FakeTabs:
+        def setCurrentWidget(self, widget):
+            pass
+
+    class FakeMainWindow:
+        def __init__(self):
+            self.store = DataStore()
+            self.queue_view = FakeQueue()
+            self.tabs = FakeTabs()
+
+        def resolve_save_dir(self, source=""):
+            return "/tmp/gui_rule_out"
+
+    captured = {}
+
+    class FakeDialog:
+        instances = []
+
+        def __init__(self, book, **kwargs):
+            self.book = book
+            self.kwargs = kwargs
+            FakeDialog.instances.append(self)
+            captured["book"] = book
+            captured["kwargs"] = kwargs
+
+        def options(self):
+            # _default_options() 用空 title 构造探针；真实书用选中标记。
+            marker = "default" if not self.book.get("title") else "selected"
+            return {"marker": marker, "chapter_font": "builtin:test"}
+
+        def exec(self):
+            return QDialog.Accepted if self.book.get("title") else QDialog.Rejected
+
+        def close(self):
+            pass
+
+        def deleteLater(self):
+            pass
+
+    import gui.download_dialog as dd
+    monkeypatch.setattr(dd, "DownloadDialog", FakeDialog)
+    monkeypatch.setattr(grv.QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(
+        grv._fd, "open_files",
+        lambda *a, **k: [str(messy_epub), str(second)])
+
+    mw = FakeMainWindow()
+    view = GuiRuleView(mw)
+    try:
+        view.add_epubs()
+        assert len(view._paths) == 2
+
+        # 没选中书时，规则设置和加入队列都不应该动作。
+        view.file_list.clearSelection()
+        before = len(FakeDialog.instances)
+        tasks_before = len(mw.queue_view.tasks)
+        view.open_options()
+        assert len(FakeDialog.instances) == before, "未选中书时不应打开规则设置"
+        view.start_rebuild()
+        assert len(mw.queue_view.tasks) == tasks_before, "未选中书时不应入队"
+
+        second_item = view.file_list.item(1)
+        assert str(second_item.data(Qt.UserRole)) == str(second)
+        second_item.setSelected(True)
+        view.open_options()
+
+        assert captured["book"]["title"] == second.stem
+        assert captured["kwargs"].get("initial_cover_path")
+        assert view._options_by_path[str(second)]["marker"] == "selected"
+        assert str(messy_epub) not in view._options_by_path
+
+        row = view.file_list.itemWidget(second_item)
+        name = row.findChild(QLabel, "grName")
+        assert tr("gui_rule.configured") in name.text()
+
+        # 当前只选中第二本：只允许第二本入队，第一本必须留在列表里。
+        view.start_rebuild()
+        tasks = mw.queue_view.tasks
+        assert len(tasks) == 1
+        assert tasks[0][3]["gui_rule_path"] == str(second)
+        assert tasks[0][3]["marker"] == "selected"
+        assert str(second) not in view._options_by_path, "已入队书的临时配置应清掉"
+        assert str(messy_epub) in view._paths, "未选中的书不应被入队或移除"
+
+        # 再选第一本，仍按单本入队；这次用全局默认规则。
+        view.file_list.item(0).setSelected(True)
+        view.start_rebuild()
+        assert len(mw.queue_view.tasks) == 2
+        assert mw.queue_view.tasks[1][3]["gui_rule_path"] == str(messy_epub)
+        assert mw.queue_view.tasks[1][3]["marker"] == "default"
     finally:
         view.close()
         view.deleteLater()
