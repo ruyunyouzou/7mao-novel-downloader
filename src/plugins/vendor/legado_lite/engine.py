@@ -492,7 +492,7 @@ class RuleEngine:
         for n in nodes:
             if isinstance(n, (dict, list)):
                 out.append(json.dumps(n, ensure_ascii=False))
-            elif isinstance(n, Tag) or isinstance(n, NavigableString):
+            elif isinstance(n, (Tag, NavigableString)):
                 out.append(_node_text(n))
             else:
                 out.append(str(n))
@@ -545,10 +545,6 @@ class RuleEngine:
         reverse = str(list_rule or "").strip().startswith("-")
 
         # 列表规则一般是选择器本身，直接走 chain
-        prefix = ""
-        if text.startswith(("@css:", "@XPath:", "//", "$.", "@json:")):
-            prefix = text.split("@", 1)[0] if text.startswith("@") else ""
-
         is_json = isinstance(content, (dict, list)) or text.startswith(("$.", "@json:"))
         nodes: List[Any] = []
         if is_json:

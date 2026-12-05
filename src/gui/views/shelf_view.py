@@ -203,7 +203,8 @@ class ShelfView(QWidget):
         """给分组标题、卡片按钮、下拉框统一设置国徽图标（跟随主题色）。"""
         # 三张卡片的标题国徽
         for label, nation in zip(self._group_icon_labels,
-                                 (GROUP_ICONS["filter"], GROUP_ICONS["read"], GROUP_ICONS["file"])):
+                                 (GROUP_ICONS["filter"], GROUP_ICONS["read"], GROUP_ICONS["file"]),
+                                 strict=False):
             label.setPixmap(self._nation_icon(nation, 18).pixmap(18, 18))
         # 卡片按钮
         self.btn_read.setIcon(self._nation_icon(NATION_READ))

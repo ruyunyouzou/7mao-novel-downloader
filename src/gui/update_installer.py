@@ -212,11 +212,10 @@ def safe_extract(zip_path: str, target_dir: str, progress_cb=None) -> Dict[str, 
                 if progress_cb and i % 20 == 0:
                     progress_cb(int(i * 100 / max(total, 1)))
         # 找 exe（可能带中文名，用扩展名匹配；排除卸载器等）
-        exes = []
-        for dp, _dirs, files in os.walk(target_dir):
-            for fn in files:
-                if fn.lower().endswith(".exe") and "unins" not in fn.lower():
-                    exes.append(os.path.join(dp, fn))
+        exes = [os.path.join(dp, fn)
+                for dp, _dirs, files in os.walk(target_dir)
+                for fn in files
+                if fn.lower().endswith(".exe") and "unins" not in fn.lower()]
         if not exes:
             return {"ok": False, "error": "安装包内找不到主程序 exe"}
         # 选体积最大或路径最浅的（one-folder 主 exe 在顶层）

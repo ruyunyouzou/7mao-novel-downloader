@@ -324,15 +324,13 @@ LINE_STATES = (
 
 
 def _default_lines() -> dict:
-    lines = []
-    for base in _BASE_CANDIDATES:
-        lines.append({
-            "base": base,
-            "label": _LINE_LABELS.get(base, base.replace("https://www.", "")),
-            "cookie": "",      # 每条线路独立 Cookie
-            "state": "unchecked",  # unchecked/ok/guest/closed/blocked/error
-            "detail": "",
-        })
+    lines = [{
+        "base": base,
+        "label": _LINE_LABELS.get(base, base.replace("https://www.", "")),
+        "cookie": "",      # 每条线路独立 Cookie
+        "state": "unchecked",  # unchecked/ok/guest/closed/blocked/error
+        "detail": "",
+    } for base in _BASE_CANDIDATES]
     return {"lines": lines, "active": _BASE_CANDIDATES[0], "keep_login": True}
 
 

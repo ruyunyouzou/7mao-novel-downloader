@@ -127,7 +127,7 @@ def restore_content(content: Tag, params: ShuffleParams) -> None:
     # 空槽兜底：理论上不会发生，防御性处理
     restored = [p if p is not None else paragraphs[i] for i, p in enumerate(restored)]
 
-    for slot, para in zip(slots, restored):
+    for slot, para in zip(slots, restored, strict=True):
         children[slot] = para
     # 重建子节点列表
     for child in list(content.children):

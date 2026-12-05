@@ -32,6 +32,8 @@ import threading
 import zipfile
 from typing import Callable, Optional, Tuple
 
+from .logutil import log_error
+
 # ---------------------------------------------------------------- 常量
 
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".qimao_gui", "cover_hd")
@@ -400,6 +402,8 @@ def _download_tool(progress_cb: Optional[Callable[[int], None]] = None) -> bool:
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 continue
+        # 全部镜像失败：静默返回 False 会让用户无从排查，记录最后一次异常
+        log_error("封面超分工具下载失败（全部镜像）", last_exc, tag="cover_hd")
         return False
     except Exception:  # noqa: BLE001
         return False

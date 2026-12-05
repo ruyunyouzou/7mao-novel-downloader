@@ -442,7 +442,7 @@ class ReaderView(QWidget):
         row_theme.addWidget(QLabel(tr("reader.theme")))
         self.theme_combo = QComboBox()
         # 内部值保持中文（THEMES 的 key 与持久化值），显示文案用 tr
-        for key in THEMES.keys():
+        for key in THEMES:
             self.theme_combo.addItem(tr(_THEME_LABELS.get(key, "reader.theme.light")), key)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_index_changed)
         row_theme.addWidget(self.theme_combo)
@@ -1025,7 +1025,7 @@ class ReaderView(QWidget):
             if (not title or title in ("章节", "正文")) and first_line and CHAPTER_RE.match(first_line):
                 title = first_line
 
-            lines = [ln for ln in content.splitlines()]
+            lines = content.splitlines()
             # 正文若以与标题相同/高度重合的行开头，去掉重复标题行。
             # EPUB 常把标题拆成多行（如"第三卷 扬名修魔海" + "第141章 斗邪派"），
             # 这里累积前 1~4 行比对，命中后一并去掉，避免正文顶部重复章名。

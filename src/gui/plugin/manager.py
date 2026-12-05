@@ -212,14 +212,13 @@ class PluginManager:
         if not self.plugins:
             return "未加载任何插件。\n\n将 .py 插件文件放入 src/plugins/ 目录后重启程序。"
         lines = [f"已加载 {len(self.plugins)} 个插件：\n"]
-        for p in self.plugins:
-            lines.append(
-                f"  • {p.meta.name} v{p.meta.version}"
-                + (f" — {p.meta.author}" if p.meta.author else "")
-                + (f"\n      {p.meta.description}" if p.meta.description else "")
-            )
+        lines.extend(
+            f"  • {p.meta.name} v{p.meta.version}"
+            + (f" — {p.meta.author}" if p.meta.author else "")
+            + (f"\n      {p.meta.description}" if p.meta.description else "")
+            for p in self.plugins
+        )
         if self.errors:
             lines.append(f"\n加载/运行错误 {len(self.errors)} 条：")
-            for e in self.errors:
-                lines.append(f"  ! {e.splitlines()[0]}")
+            lines.extend(f"  ! {e.splitlines()[0]}" for e in self.errors)
         return "\n".join(lines)

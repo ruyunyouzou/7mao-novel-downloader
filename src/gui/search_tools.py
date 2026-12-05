@@ -118,10 +118,11 @@ def build_search_tools(win) -> tuple:
             lab.setStyleSheet(f"color:{TEXT_DIM};font-size:11px;")
             win.bookmark_chips_layout.addWidget(lab)
         for b in bms[:12]:
+            bid = b.get("id")
+            src = b.get("source", "")
             win.bookmark_chips_layout.addWidget(
                 _chip(f"⭐{b.get('title','')}",
-                      lambda bid=b.get('id'), src=b.get('source', ''):
-                          win._load_book_by_id(bid, src)))
+                      lambda bid=bid, src=src: win._load_book_by_id(bid, src)))
         win.bookmark_chips_layout.addStretch()
 
     win.reload_search_tools = lambda: (reload_hist(), reload_bookmarks())

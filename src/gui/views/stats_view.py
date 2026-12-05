@@ -113,7 +113,7 @@ class _LineChart(QWidget):
         p.drawPolyline(poly)
 
         # ---- 数据点 + 数值（非零、稀疏显示）----
-        for i, (pt, v) in enumerate(zip(pts, vals)):
+        for i, (pt, v) in enumerate(zip(pts, vals, strict=True)):
             if v:
                 p.setBrush(QBrush(QColor(self.color)))
                 p.setPen(QPen(QColor("#ffffff" if self.dark else "#ffffff"), 1.2))
@@ -313,7 +313,7 @@ class StatsView(QWidget):
             (tr("extras.stat_finished"), str(s["finished_books"])),
             (tr("extras.stat_words"), f"{s['total_words']/10000:.0f}万" if s["total_words"] else "0"),
         ]
-        for i, ((t, v), (key, nation)) in enumerate(zip(cards, _STAT_CARDS)):
+        for i, ((t, v), (key, nation)) in enumerate(zip(cards, _STAT_CARDS, strict=True)):
             self.grid.addWidget(_stat_card(t, v, nation, self._accent, self.dark, self),
                                 i // 3, i % 3)
 

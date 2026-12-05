@@ -206,15 +206,14 @@ def _epub_cover(path: str) -> Optional[QImage]:
                     opf = zf.read(opf_name).decode("utf-8", "replace")
                     base = os.path.dirname(opf_name)
                     # <meta name="cover" content="cover-id"/>
-                    ids: list[str] = []
-                    for m in re.finditer(
+                    ids: list[str] = [
+                        m.group(1) for m in re.finditer(
                             r'<meta\b[^>]*name=["\']cover["\'][^>]*content=["\']([^"\']+)["\']',
-                            opf, re.I):
-                        ids.append(m.group(1))
-                    for m in re.finditer(
+                            opf, re.I)]
+                    ids.extend(
+                        m.group(1) for m in re.finditer(
                             r'<meta\b[^>]*content=["\']([^"\']+)["\'][^>]*name=["\']cover["\']',
-                            opf, re.I):
-                        ids.append(m.group(1))
+                            opf, re.I))
                     # manifest item -> href
                     for item in re.finditer(r'<item\b[^>]*>', opf, re.I):
                         tag = item.group(0)

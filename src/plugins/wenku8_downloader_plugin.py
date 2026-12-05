@@ -595,9 +595,7 @@ class Wenku8BookSource(BookSource):
                 raise
             else:
                 pool2.shutdown(wait=True)
-            for i, txt in retried.items():
-                if txt:
-                    results[i] = txt
+            results.update({i: txt for i, txt in retried.items() if txt})
             failed = [i for i in failed if not results.get(i)]
 
         # 正文阶段结束，收割与它重叠跑完的插图（按完成顺序写缓存，不等慢图）

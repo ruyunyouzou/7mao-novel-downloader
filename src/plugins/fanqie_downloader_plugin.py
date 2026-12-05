@@ -259,9 +259,7 @@ class FanqieBookSource(BookSource):
                 raise
             else:
                 pool2.shutdown(wait=True)
-            for i, txt in retried.items():
-                if txt:
-                    results[i] = txt  # 重试成功回填
+            results.update({i: txt for i, txt in retried.items() if txt})  # 重试成功回填
 
         return [results.get(i, "") for i in range(total)]
 

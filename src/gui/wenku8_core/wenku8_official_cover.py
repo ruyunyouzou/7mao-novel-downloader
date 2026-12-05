@@ -247,9 +247,7 @@ def _mirror_urls(large_url: str) -> List[str]:
     if not m:
         return out
     scheme, host, path = m.groups()
-    for mirror in _IMG_HOSTS:
-        if mirror != host:
-            out.append(f"{scheme}{mirror}{path}")
+    out.extend(f"{scheme}{mirror}{path}" for mirror in _IMG_HOSTS if mirror != host)
     return out
 
 

@@ -169,14 +169,14 @@ def _parse_json(text: str, label: str) -> Dict[str, Any]:
         raise WeReadLoginError(f"{label}响应过大")
     try:
         data = json.loads(text)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         # 兼容个别微信接口返回 JSONP / key=value 形式
         if "wx_errcode" in text:
             pairs = dict(re.findall(r"(wx_errcode|wx_code)\s*=\s*([^&\"'{]*)", text))
             if "wx_errcode" in pairs:
                 return {"wx_errcode": pairs["wx_errcode"].strip(),
                         "wx_code": pairs.get("wx_code", "").strip()}
-        raise WeReadLoginError(f"{label}响应不是合法 JSON")
+        raise WeReadLoginError(f"{label}响应不是合法 JSON") from exc
     if not isinstance(data, dict):
         raise WeReadLoginError(f"{label}响应格式不正确")
     return data
@@ -276,8 +276,8 @@ class WeReadQrLogin:
         data = _parse_json(resp.text, "扫码状态")
         try:
             status = int(data.get("wx_errcode", STATUS_WAITING) or STATUS_WAITING)
-        except (TypeError, ValueError):
-            raise WeReadLoginError("扫码状态格式不正确")
+        except (TypeError, ValueError) as exc:
+            raise WeReadLoginError("扫码状态格式不正确") from exc
         wx_code = str(data.get("wx_code") or "")
         if status == STATUS_CONFIRMED and not wx_code:
             raise WeReadLoginError("扫码已确认，但未返回授权码")

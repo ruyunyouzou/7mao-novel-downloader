@@ -107,11 +107,13 @@ def _build_href_map(book) -> Dict[str, Any]:
     href_map: Dict[str, Any] = {}
     for it in book.get_items():
         names = set()
-        for getter in (lambda: it.get_name(), lambda: getattr(it, "file_name", "")):
-            try:
-                value = getter()
-            except Exception:  # noqa: BLE001
-                value = ""
+        raw_values = []
+        try:
+            raw_values.append(it.get_name())
+        except Exception:  # noqa: BLE001
+            pass
+        raw_values.append(getattr(it, "file_name", ""))
+        for value in raw_values:
             if value:
                 names.add(str(value))
                 names.add(posixpath.basename(str(value)))

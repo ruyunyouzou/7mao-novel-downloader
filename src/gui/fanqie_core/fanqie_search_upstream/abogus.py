@@ -115,7 +115,7 @@ class ABogus:
                 n = (ord(s[i]) << 16) | (ord(s[i + 1]) << 8)
             else:
                 n = ord(s[i]) << 16
-            for j, k in zip(range(18, -1, -6), (0xFC0000, 0x03F000, 0x0FC0, 0x3F)):
+            for j, k in zip(range(18, -1, -6), (0xFC0000, 0x03F000, 0x0FC0, 0x3F), strict=True):
                 if j == 6 and i + 1 >= len(s):
                     break
                 if j == 0 and i + 2 >= len(s):

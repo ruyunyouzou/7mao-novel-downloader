@@ -515,7 +515,7 @@ class _SparkPlot(QWidget):
         ys = [top + plot_h - plot_h * (v / maxv) for v in vals]
         # 渐变填充
         poly = QPolygonF([QPointF(xs[0], top + plot_h)]
-                         + [QPointF(x, y) for x, y in zip(xs, ys)]
+                         + [QPointF(x, y) for x, y in zip(xs, ys, strict=True)]
                          + [QPointF(xs[-1], top + plot_h)])
         grad = QLinearGradient(0, top, 0, top + plot_h)
         ga = QColor(WR_ORANGE); ga.setAlpha(75)
@@ -528,10 +528,10 @@ class _SparkPlot(QWidget):
         # 折线
         p.setPen(QPen(QColor(WR_ORANGE_L), 1.6))
         p.setBrush(Qt.NoBrush)
-        p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in zip(xs, ys)]))
+        p.drawPolyline(QPolygonF([QPointF(x, y) for x, y in zip(xs, ys, strict=True)]))
         # 醒目星点：外圈淡色晕 + 内圈实心 + 描边；峰值点更大
         peak = max(range(n), key=lambda i: vals[i]) if vals else -1
-        for i, (x, y) in enumerate(zip(xs, ys)):
+        for i, (x, y) in enumerate(zip(xs, ys, strict=True)):
             is_peak = (i == peak and vals[i] > 0)
             r = 4.2 if is_peak else 3.2
             halo = QColor(WR_ORANGE_L); halo.setAlpha(70)
@@ -1353,19 +1353,20 @@ class UploadWorker(QThread):
     def run(self) -> None:
         results: List[Dict[str, Any]] = []
         try:
+            total = max(len(self.files), 1)
             uploader = WeReadUploader(self.cookie, mobile_session=self.mobile_session)
             for i, path in enumerate(self.files):
-                base = int(i * 100 / max(len(self.files), 1))
+                base = int(i * 100 / total)
                 self.message.emit(
-                    f"正在导入（{i + 1}/{len(self.files)}）：{os.path.basename(path)}")
+                    f"正在导入（{i + 1}/{total}）：{os.path.basename(path)}")
 
-                def cb(p, base=base, n=len(self.files)):
+                def cb(p, base=base, n=total):
                     self.progress.emit(min(100, base + int(p / max(n, 1))))
 
                 r = uploader.upload(path, cb)
                 r["file"] = path
                 results.append(r)
-                self.progress.emit(int((i + 1) * 100 / max(len(self.files), 1)))
+                self.progress.emit(int((i + 1) * 100 / total))
         except Exception as exc:  # noqa: BLE001
             # 线程体任何异常都要发 finished，否则导入按钮一直禁用、状态卡住
             self.message.emit(f"导入中断：{exc}")
@@ -1530,7 +1531,7 @@ class WereadView(QWidget):
             "weread.stat_total", "weread.stat_days", "weread.stat_books",
             "weread.stat_finished", "weread.stat_notes", "weread.stat_daily",
         )
-        for icon, key in zip(("snezhnaya", "liyue", "inazuma", "sumeru", "fontaine", "mondstadt"), self._stat_card_keys):
+        for icon, key in zip(("snezhnaya", "liyue", "inazuma", "sumeru", "fontaine", "mondstadt"), self._stat_card_keys, strict=True):
             card = StatCard(icon, tr(key))
             self.stat_cards.append(card)
             row2.addWidget(card, 1)
@@ -1642,7 +1643,7 @@ class WereadView(QWidget):
         self.cookie_edit.setPlaceholderText(tr("weread.cookie_ph"))
         self.btn_save.setText(tr("weread.save_cred"))
         self.btn_web.setText(tr("weread.open_upload"))
-        for card, key in zip(self.stat_cards, self._stat_card_keys):
+        for card, key in zip(self.stat_cards, self._stat_card_keys, strict=True):
             card.label_lbl.setText(tr(key))
         self.hero.retranslate()
         self.rhythm.retranslate()

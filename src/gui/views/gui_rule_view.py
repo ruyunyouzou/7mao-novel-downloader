@@ -538,7 +538,7 @@ class GuiRuleView(QWidget):
         self.hero_sub.setText(tr("gui_rule.hero_sub"))
         for badge, key in zip(self.hero_badges,
                               ("gui_rule.badge_epub", "gui_rule.badge_art",
-                               "gui_rule.badge_rules")):
+                               "gui_rule.badge_rules"), strict=False):
             badge.setText(tr(key))
         self.tip.setText(tr("gui_rule.how"))
         self.step1.setText(tr("gui_rule.step1"))

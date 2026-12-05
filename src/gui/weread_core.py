@@ -451,13 +451,11 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
             titles.append(time_word)
         result["prefer_titles"] = titles[:2]
 
-        cats = []
-        for c in (overall.get("preferCategory") or [])[:5]:
-            cats.append((
-                str(c.get("categoryTitle") or c.get("parentCategoryTitle") or "未分类"),
-                round(int(c.get("readingTime") or 0) / 3600, 1),
-                float(c.get("val") or 0),
-            ))
+        cats = [(
+            str(c.get("categoryTitle") or c.get("parentCategoryTitle") or "未分类"),
+            round(int(c.get("readingTime") or 0) / 3600, 1),
+            float(c.get("val") or 0),
+        ) for c in (overall.get("preferCategory") or [])[:5]]
         result["prefer_categories"] = cats
 
         prefer_time = overall.get("preferTime") or []
@@ -791,8 +789,8 @@ class WeReadUploader:
         )
         try:
             data = resp.json()
-        except Exception:  # noqa: BLE001
-            raise WeReadError(f"提交解析失败：HTTP {resp.status_code}")
+        except Exception as exc:  # noqa: BLE001
+            raise WeReadError(f"提交解析失败：HTTP {resp.status_code}") from exc
         status = data.get("status")
         if status != 1 and not data.get("bookId"):
             raise WeReadError(f"提交解析未成功：{data.get('errMsg') or data}")

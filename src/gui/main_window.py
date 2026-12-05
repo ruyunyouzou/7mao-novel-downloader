@@ -1319,9 +1319,8 @@ class MainWindow(QMainWindow):
 
         # 兜底：任何未归入三组的项作为普通顶层项补上，防止遗漏
         grouped = set(main_kids) | set(io_kids) | set(plugin_kids)
-        for i in range(len(self._nav_tab_specs)):
-            if i not in grouped:
-                spec.append(("item", i))
+        spec.extend(("item", i) for i in range(len(self._nav_tab_specs))
+                    if i not in grouped)
 
         self.tabs.arrange(spec)
 
@@ -2142,7 +2141,7 @@ class MainWindow(QMainWindow):
                 getattr(self, "_search_tool_tabs", []),
                 [("search.tab_search", "mondstadt"),
                  ("search.tab_direct", "snezhnaya"),
-                 ("search.tab_history", "liyue")]):
+                 ("search.tab_history", "liyue")], strict=False):
             tb.setText(tr(ikey))
         self.search_edit.setPlaceholderText(tr("search.placeholder"))
         tab_idx = self.tab_combo.currentIndex()
@@ -2432,7 +2431,7 @@ class MainWindow(QMainWindow):
             "motion_enable": ("motion_check", "extras.motion_enable"),
             "motion_low_power": ("low_power_check", "extras.motion_low_power"),
         }
-        for _, (attr, key) in mappings.items():
+        for attr, key in mappings.values():
             if hasattr(self, attr):
                 getattr(self, attr).setText(tr(key))
         # 动效强度下拉框：保留当前值，仅刷新文案

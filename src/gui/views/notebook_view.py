@@ -180,17 +180,15 @@ class NotebooksWorker(QThread):
         try:
             client = WeReadClient(self.api_key)
             data = client.get_notebooks()
-            books = []
-            for b in data.get("books") or []:
-                books.append({
-                    "bookId": str(b.get("bookId") or ""),
-                    "title": str(b.get("title") or ""),
-                    "author": str(b.get("author") or ""),
-                    "cover": str(b.get("cover") or ""),
-                    "noteCount": int(b.get("noteCount") or 0),   # 划线数
-                    "reviewCount": int(b.get("reviewCount") or 0),  # 想法数
-                    "bookmarkCount": int(b.get("bookmarkCount") or 0),
-                })
+            books = [{
+                "bookId": str(b.get("bookId") or ""),
+                "title": str(b.get("title") or ""),
+                "author": str(b.get("author") or ""),
+                "cover": str(b.get("cover") or ""),
+                "noteCount": int(b.get("noteCount") or 0),   # 划线数
+                "reviewCount": int(b.get("reviewCount") or 0),  # 想法数
+                "bookmarkCount": int(b.get("bookmarkCount") or 0),
+            } for b in data.get("books") or []]
             self.finished.emit(books)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
