@@ -351,7 +351,7 @@ class PluginsView(QWidget):
             "QScrollArea{background-color:transparent;border:none;}"
             "QWidget#plugHost{background-color:transparent;}")
         # 分组标题与卡片
-        for cat_key, wid, hdr in self._group_widgets:
+        for cat_key, _wid, hdr in self._group_widgets:
             hdr._text.setStyleSheet(
                 f"color:{p['text']};font-size:13px;font-weight:bold;"
                 "background:transparent;border:none;padding:0;")

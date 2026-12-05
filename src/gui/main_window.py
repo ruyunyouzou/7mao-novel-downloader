@@ -771,7 +771,7 @@ class MainWindow(QMainWindow):
         from .widgets import nation_icon
         key = str(self.store.settings_get("accent_color", "purple") or "purple")
         color = accent_color(key)
-        for i, tb in enumerate(self._search_tool_tabs):
+        for _i, tb in enumerate(self._search_tool_tabs):
             nation = getattr(tb, "_nation", None)
             if not nation:
                 continue

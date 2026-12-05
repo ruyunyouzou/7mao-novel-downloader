@@ -213,9 +213,7 @@ def is_logged_in(session: Optional[requests.Session] = None,
         resp.encoding = "gbk"
         text = resp.text or ""
         # 登录后首页才出现的会员标记（游客首页没有）
-        if any(k in text for k in ("会员中心", "我的书架", "退出登录", "个人中心")):
-            return True
-        return False
+        return any(k in text for k in ("会员中心", "我的书架", "退出登录", "个人中心"))
     except Exception:  # noqa: BLE001
         return False
 

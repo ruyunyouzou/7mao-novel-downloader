@@ -162,9 +162,7 @@ def _looks_like_block_page(resp, html: str = "") -> bool:
         except Exception:  # noqa: BLE001
             sample = ""
     #  Challenge 页通常很短且带这些标记；正文页很长，避免误伤正文里提到这些词。
-    if len(sample) < 4096 and any(m in sample for m in _BLOCK_MARKERS):
-        return True
-    return False
+    return len(sample) < 4096 and any(m in sample for m in _BLOCK_MARKERS)
 
 
 def _is_rate_limited(resp) -> bool:

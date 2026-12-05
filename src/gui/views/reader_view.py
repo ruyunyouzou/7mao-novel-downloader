@@ -1496,7 +1496,7 @@ class ReaderView(QWidget):
             self.act_auto.setText(tr("reader.auto_stop"))
         # 恢复听书音色
         self._voice_id = str(self.store.settings_get("read_voice", DEFAULT_VOICE_ID) or DEFAULT_VOICE_ID)
-        if not get_voice(self._voice_id).id == self._voice_id:
+        if get_voice(self._voice_id).id != self._voice_id:
             self._voice_id = DEFAULT_VOICE_ID
         # 恢复听书倍速
         self._set_speed(self.store.settings_get("read_speed", 1.0), persist=False)

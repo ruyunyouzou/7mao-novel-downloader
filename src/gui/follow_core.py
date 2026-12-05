@@ -117,8 +117,7 @@ def follow_txt(rec: Dict[str, Any], path: str,
         txt_heading_lines = None
     prev = catalog[local_total - 1] if local_total > 0 else None
     # 七猫：缓存 ZIP + AES 解密；番茄：官网正文 + 字体解密；追加逻辑完全共用
-    with source.context(bid, session, cb) as ctx:
-        with open(path, "a", encoding="utf-8") as f:
+    with source.context(bid, session, cb) as ctx, open(path, "a", encoding="utf-8") as f:
             for ch in new_catalog:
                 try:
                     text = source.chapter_text(ctx, ch, session, cb)

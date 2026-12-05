@@ -302,7 +302,7 @@ def _post(param: str, session=None, timeout: int = _TIMEOUT):
                "Content-Type": "application/x-www-form-urlencoded"}
     endpoints = get_api_endpoints()
     last_resp = None
-    for idx, url in enumerate(endpoints):
+    for _idx, url in enumerate(endpoints):
         try:
             resp = sess.post(url, data=form, headers=headers, timeout=timeout)
         except Exception:  # noqa: BLE001

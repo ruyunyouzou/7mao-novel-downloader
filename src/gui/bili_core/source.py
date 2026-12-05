@@ -620,9 +620,8 @@ class BiliBookSource(BookSource):
         兼容旧测试/诊断调用。
         """
         # 插图章强制要有图（用户明确要求插图页必须有图）
-        if self._is_illustration_chapter(html) and self._count_illustrations(html) == 0:
-            return False
-        return True
+        return not (self._is_illustration_chapter(html)
+                    and self._count_illustrations(html) == 0)
 
     def _get_page_html(self, session: requests.Session, url: str,
                        max_retries: int = 8) -> str:

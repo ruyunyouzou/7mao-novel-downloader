@@ -288,7 +288,7 @@ def book_file(entry: BookEntry, prefer: Tuple[str, ...] = (".epub",)) -> str:
         p = entry.files.get(fmt.lstrip("."))
         if p and os.path.isfile(p):
             return p
-    for fmt, p in entry.files.items():
+    for _fmt, p in entry.files.items():
         if p and os.path.isfile(p):
             return p
     return ""

@@ -189,7 +189,7 @@ class FlowGradientWidget(QWidget):
         ]
         self._ensure_blob_pixmaps(colors)
         unit = float(min(w, h))
-        for i, (bx, by, br, color, phase, speed) in enumerate(blobs):
+        for i, (_bx, _by, br, _color, phase, speed) in enumerate(blobs):
             # 光团沿李萨如曲线缓慢漂移，幅度控制在内容区内
             cx = w * (0.5 + 0.32 * math.sin(self._t * speed + phase))
             cy = h * (0.5 + 0.30 * math.cos(self._t * speed * 0.83 + phase * 1.3))

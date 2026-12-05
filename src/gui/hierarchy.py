@@ -52,10 +52,7 @@ def _clean(s: str) -> str:
 def _is_special_vol(title: str) -> bool:
     """标题是否属于「番外类」——按用户要求当作独立卷。"""
     t = _clean(title)
-    for w in _AS_VOL_WORDS:
-        if t.startswith(w):
-            return True
-    return False
+    return any(t.startswith(w) for w in _AS_VOL_WORDS)
 
 
 def parse_title(title: str) -> Tuple[str, str, str]:

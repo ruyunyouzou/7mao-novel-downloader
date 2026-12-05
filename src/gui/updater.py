@@ -116,7 +116,7 @@ def _copy_dir_merge(src: str, dst: str, skip_names: set[str] | None = None) -> N
 def _copy_file_retry(src: str, dst: str, retries: int = 12, delay: float = 0.5) -> None:
     """复制单个文件，遇到占用/权限错误时重试。"""
     last_exc: Exception | None = None
-    for i in range(retries):
+    for _i in range(retries):
         try:
             parent = os.path.dirname(dst)
             if parent and not os.path.isdir(parent):

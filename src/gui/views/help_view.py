@@ -876,7 +876,7 @@ class HelpView(QWidget):
             f"font-family: {serif};")
 
         # 卡片
-        for card, icon_l, ct, cd, thumb, data in self._group_cards:
+        for card, icon_l, _ct, _cd, _thumb, data in self._group_cards:
             nation, title_key, desc_key, _demo, _prefixes = data
             card.setStyleSheet(
                 f"QFrame#helpCard {{ background: {card_bg}; border: 1px solid {border}; "
@@ -949,7 +949,7 @@ class HelpView(QWidget):
         self.grid_head.setText(tr("help.group_manage") + " · " +
                                tr("help.section_count_short", n=len(_GROUPS)))
 
-        for card, _icon, ct, cd, _thumb, data in self._group_cards:
+        for _card, _icon, ct, cd, _thumb, data in self._group_cards:
             _nation, title_key, desc_key, _demo, _prefixes = data
             ct.setText(tr(title_key))
             cd.setText(tr(desc_key))
