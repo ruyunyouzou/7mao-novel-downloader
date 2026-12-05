@@ -118,7 +118,7 @@ class MainProgram:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             self.sock.bind(('localhost', 52511))
-        except socket.error:
+        except OSError:
             print("另一个程序进程已经在运行中，请勿重复运行")
             print("将在5秒后退出程序")
             for i in range(5, 0, -1):
@@ -194,7 +194,7 @@ eula_date:
                     clear_screen()
                     print("输入无效，请重新输入。")
         if os.path.exists(self.eula_path):
-            with open(self.eula_path, "r", encoding="utf-8") as f:
+            with open(self.eula_path, encoding="utf-8") as f:
                 eula_txt = f.read()
             agreed = eula_txt.splitlines()[3]
             if agreed != "yes":
@@ -680,7 +680,7 @@ None
                     with open(self.config_path, "w") as c:
                         json.dump({"path": {f"{self.mode}": path}}, c)
                 else:
-                    with open(self.config_path, "r") as c:
+                    with open(self.config_path) as c:
                         config = json.load(c)
                     config["path"][f"{self.mode}"] = path
                     with open(self.config_path, "w") as c:
@@ -695,7 +695,7 @@ None
                 else:
                     return "."  # 默认路径为程序所在文件夹
             else:
-                with open(self.config_path, "r") as c:
+                with open(self.config_path) as c:
                     config = json.load(c)
                 if f"{self.mode}" in config["path"]:
                     return config["path"][f"{self.mode}"]
@@ -706,7 +706,7 @@ None
                         return "."  # 默认路径为程序所在文件夹
 
     def __batch_ready(self):
-        with open('urls.txt', 'r', encoding='utf-8') as f:
+        with open('urls.txt', encoding='utf-8') as f:
             urls = f.readlines()
         for i, url in enumerate(urls):
             if not url:
@@ -786,7 +786,7 @@ None
 
                     print(f"正在尝试更新: {novel_name}")
                     # 读取用于更新的文件元数据
-                    with open(upd_file_path, 'r') as file:
+                    with open(upd_file_path) as file:
                         lines = file.readlines()
 
                     # 保存上次更新时间和上次章节id到变量

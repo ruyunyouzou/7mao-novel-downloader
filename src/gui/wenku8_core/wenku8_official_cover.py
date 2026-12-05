@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8 官方正版高清封面（Bangumi 条目大图）。
 
 为什么需要这一层
@@ -87,7 +86,7 @@ def _load_map() -> Dict[str, dict]:
             return _map_cache
         data: Dict[str, dict] = {}
         try:
-            with open(_map_path(), "r", encoding="utf-8") as f:
+            with open(_map_path(), encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
                 data = {str(k): v for k, v in raw.items() if isinstance(v, dict)}

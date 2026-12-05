@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """遗留 CLI 交互冒烟脚本（pexpect 驱动 app.py）。
 
 注意：这是早期命令行版本的手动测试脚本，GUI 版本请改用 tests/test_book_link.py。

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """番茄小说真实下载内核插件。
 
 内置核心内核：xiaocse/Fanqie-novel-Downloader（MIT，commit 见 UPSTREAM_INFO.md）。

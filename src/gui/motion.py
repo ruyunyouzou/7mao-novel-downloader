@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """统一动效模块：给界面加"丝滑"感，不改变任何布局、配色、控件。
 
 参照 Wenku8 Flutter 的动效理念，但只用 Qt 原生能力实现：
@@ -97,7 +96,7 @@ def fade_in_page(widget: Optional[QWidget], rise: int = 10) -> Optional[QPropert
         if effect is None:
             effect = QGraphicsOpacityEffect(widget)
             widget.setGraphicsEffect(effect)
-            setattr(widget, "_motion_effect", effect)
+            widget._motion_effect = effect
         effect.setOpacity(0.0)
 
         base_pos = QPoint(widget.pos())
@@ -118,11 +117,11 @@ def fade_in_page(widget: Optional[QWidget], rise: int = 10) -> Optional[QPropert
                 effect.deleteLater()
             except Exception:  # noqa: BLE001
                 pass
-            setattr(widget, "_motion_effect", None)
-            setattr(widget, "_motion_anim", None)
+            widget._motion_effect = None
+            widget._motion_anim = None
 
         anim.finished.connect(_on_fade_finished)
-        setattr(widget, "_motion_anim", anim)
+        widget._motion_anim = anim
         anim.start()
 
         # pos 动画独立进行，结束后精确归位，避免与布局打架
@@ -133,7 +132,7 @@ def fade_in_page(widget: Optional[QWidget], rise: int = 10) -> Optional[QPropert
             pos_anim.setEndValue(base_pos)
             pos_anim.setEasingCurve(_curve())
             pos_anim.finished.connect(lambda: widget.move(base_pos))
-            setattr(widget, "_motion_pos_anim", pos_anim)
+            widget._motion_pos_anim = pos_anim
             pos_anim.start()
         return anim
     except Exception:  # noqa: BLE001
@@ -154,7 +153,7 @@ def clear_page_effect(widget: Optional[QWidget]) -> None:
                 pass
             setattr(widget, anim_key, None)
     effect = getattr(widget, "_motion_effect", None)
-    setattr(widget, "_motion_effect", None)
+    widget._motion_effect = None
     if effect is not None:
         try:
             widget.setGraphicsEffect(None)
@@ -198,7 +197,7 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
     try:
         if getattr(widget, "_crossfade_running", False):
             # 动画中：不重启动画，只把最新视图变更记下来，结束时补执行
-            setattr(widget, "_crossfade_pending", apply_fn)
+            widget._crossfade_pending = apply_fn
             return True
 
         # 独立遮罩层：盖在 widget 之上、鼠标穿透，绝不改动 widget 自身的 effect。
@@ -212,7 +211,7 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
             "QWidget#crossfadeOverlay { background: rgba(0, 0, 0, 0.32); border: none; }")
         overlay.setGeometry(widget.rect())
         overlay.raise_()
-        setattr(widget, "_crossfade_overlay", overlay)
+        widget._crossfade_overlay = overlay
 
         effect = QGraphicsOpacityEffect(overlay)
         effect.setOpacity(0.0)
@@ -237,12 +236,12 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
                 except Exception:  # noqa: BLE001
                     pass
             watchdog.stop()
-            setattr(widget, "_crossfade_overlay", None)
-            setattr(widget, "_crossfade_running", False)
-            setattr(widget, "_crossfade_anim_out", None)
-            setattr(widget, "_crossfade_anim_in", None)
+            widget._crossfade_overlay = None
+            widget._crossfade_running = False
+            widget._crossfade_anim_out = None
+            widget._crossfade_anim_in = None
 
-        setattr(widget, "_crossfade_running", True)
+        widget._crossfade_running = True
         anim_out = QPropertyAnimation(effect, b"opacity")
         anim_out.setDuration(_duration("page", fade_out))
         anim_out.setStartValue(0.0)
@@ -268,7 +267,7 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
             _cleanup_overlay()
             # 补执行动画期间累积的最后一次视图变更（连点配色不丢）
             pending = getattr(widget, "_crossfade_pending", None)
-            setattr(widget, "_crossfade_pending", None)
+            widget._crossfade_pending = None
             if callable(pending):
                 try:
                     pending()
@@ -277,14 +276,14 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
 
         anim_out.finished.connect(_on_out_finished)
         anim_in.finished.connect(_on_in_finished)
-        setattr(widget, "_crossfade_anim_out", anim_out)
-        setattr(widget, "_crossfade_anim_in", anim_in)
+        widget._crossfade_anim_out = anim_out
+        widget._crossfade_anim_in = anim_in
         # 看门狗：无论 finished 信号是否丢失，到时强制收尾，杜绝遮罩永久残留。
         watchdog = QTimer(widget)
         watchdog.setSingleShot(True)
         watchdog.setInterval(fade_out + fade_in + 400)
         watchdog.timeout.connect(_cleanup_overlay)
-        setattr(widget, "_crossfade_watchdog", watchdog)
+        widget._crossfade_watchdog = watchdog
         watchdog.start()
         anim_out.start()
         return True
@@ -306,8 +305,8 @@ def crossfade_apply(widget: Optional[QWidget], apply_fn, *,
                 wd.stop()
             except Exception:  # noqa: BLE001
                 pass
-        setattr(widget, "_crossfade_overlay", None)
-        setattr(widget, "_crossfade_running", False)
+        widget._crossfade_overlay = None
+        widget._crossfade_running = False
         apply_fn()
         return False
 
@@ -345,17 +344,17 @@ def cancel_crossfade(widget: Optional[QWidget]) -> None:
             wd.stop()
         except Exception:  # noqa: BLE001
             pass
-        setattr(widget, "_crossfade_watchdog", None)
+        widget._crossfade_watchdog = None
     effect = getattr(widget, "_crossfade_effect", None)
     if effect is not None:
         try:
             effect.deleteLater()
         except Exception:  # noqa: BLE001
             pass
-    setattr(widget, "_crossfade_overlay", None)
-    setattr(widget, "_crossfade_effect", None)
-    setattr(widget, "_crossfade_running", False)
-    setattr(widget, "_crossfade_pending", None)
+    widget._crossfade_overlay = None
+    widget._crossfade_effect = None
+    widget._crossfade_running = False
+    widget._crossfade_pending = None
 
 
 # ------------------------------------------------------------------ 导航指示条滑动
@@ -376,7 +375,7 @@ def slide_indicator(indicator: Optional[QWidget], target_y: int) -> Optional[QPr
         anim.setStartValue(indicator.pos())
         anim.setEndValue(QPoint(indicator.x(), target_y))
         anim.setEasingCurve(_curve(QEasingCurve.OutQuad))
-        setattr(indicator, "_motion_anim", anim)
+        indicator._motion_anim = anim
         anim.start()
         return anim
     except Exception:  # noqa: BLE001
@@ -403,7 +402,7 @@ def animate_progress(bar: Optional[QProgressBar], value: int) -> None:
         anim.setStartValue(current)
         anim.setEndValue(value)
         anim.setEasingCurve(_curve())
-        setattr(bar, "_motion_anim", anim)
+        bar._motion_anim = anim
         anim.start()
     except Exception:  # noqa: BLE001
         bar.setValue(value)
@@ -576,7 +575,7 @@ def prepare_fade_in(window: Optional[QWidget]) -> None:
         return
     try:
         window.setWindowOpacity(0.0)
-        setattr(window, "_motion_window_prepared", True)
+        window._motion_window_prepared = True
     except Exception:  # noqa: BLE001
         pass
 
@@ -609,7 +608,7 @@ def fade_in_window(window: Optional[QWidget]) -> None:
     try:
         if getattr(window, "_motion_window_shown", False):
             return
-        setattr(window, "_motion_window_shown", True)
+        window._motion_window_shown = True
         # 若 prepare 已预置透明则不重复设置（避免 show 后再次归零产生闪烁）
         if not getattr(window, "_motion_window_prepared", False):
             window.setWindowOpacity(0.0)
@@ -618,7 +617,7 @@ def fade_in_window(window: Optional[QWidget]) -> None:
         anim.setStartValue(0.0)
         anim.setEndValue(1.0)
         anim.setEasingCurve(_curve())
-        setattr(window, "_motion_window_anim", anim)
+        window._motion_window_anim = anim
         anim.start()
     except Exception:  # noqa: BLE001
         pass

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """轻量阅读书源内核（内置实现，随插件分发）。
 
 只依赖项目已有的 beautifulsoup4 / lxml / requests，不引入 quickjs、httpx、

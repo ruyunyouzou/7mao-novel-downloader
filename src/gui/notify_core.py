@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """系统通知 + 提示音核心。
 
 - 系统通知：优先用 QSystemTrayIcon.showMessage（跨平台，无额外依赖）；

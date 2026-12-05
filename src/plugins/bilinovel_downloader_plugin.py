@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """哔哩轻小说下载内核插件（融合 packer 算法 + bestnite 兜底）。
 
 内核实现在 src/gui/bili_core/，本文件是薄适配层：把 BiliBookSource 交给

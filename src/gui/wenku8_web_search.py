@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8「浏览器搜索」兜底通道。
 
 参考 mikufoxxx/Wenku8_Flutter：在线书源的搜索页在真实 WebView 里打开，

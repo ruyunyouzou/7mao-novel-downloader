@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """微信读书扫码登录对话框：二维码展示 + 状态轮询 + 凭证换取。"""
 
 from __future__ import annotations

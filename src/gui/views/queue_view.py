@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 任务队列标签页：管理下载任务，支持并发、暂停/继续、取消、重试。
 
@@ -22,7 +21,7 @@ from typing import Any, Dict, Optional
 
 from PySide6.QtCore import (
     Qt, Signal, QTimer, QRectF, QPropertyAnimation, QEasingCurve,
-    Property, QSignalBlocker,
+    Property,
 )
 from PySide6.QtGui import QColor, QPainter, QLinearGradient
 from PySide6.QtWidgets import (
@@ -335,7 +334,7 @@ class TaskCard(_CardBase):
         self._vol_expanded = not self._vol_expanded
         self.vol_area.setVisible(self._vol_expanded and bool(self._vol_rows))
         self.vol_toggle.setText(
-            ("收起分卷进度  ▲" if self._vol_expanded else "▼ 展开查看每卷进度 ▼")
+            "收起分卷进度  ▲" if self._vol_expanded else "▼ 展开查看每卷进度 ▼"
         )
         self.vol_toggle.setProperty("expanded", self._vol_expanded)
         _repolish(self.vol_toggle)

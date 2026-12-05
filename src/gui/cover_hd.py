@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """封面高清化工具（下载页「封面高清化」分组的后端）。
 
 两条能力，均为**可选、失败降级、零侵入**：
@@ -165,7 +164,7 @@ def _resize_to_target(path: str, target_long_edge: int,
             scale = target / float(long_edge)
             size = (max(1, int(round(w * scale))),
                     max(1, int(round(h * scale))))
-            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+            resample = getattr(Image, "Resampling", Image).LANCZOS
             out = im.convert("RGB").resize(size, resample)
             if sharpen:
                 from PIL import ImageFilter

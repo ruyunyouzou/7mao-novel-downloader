@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Calibre 接入核心：检测本机 Calibre、读取书库、用 ebook-edit 编辑 EPUB、格式转换。
 

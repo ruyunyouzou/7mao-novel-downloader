@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """统一封面加载工具（历史记录 / 任务队列 / 阅读页封面墙共用）。
 
 背景：这三处此前的封面位都只用「书名首字」占位——
@@ -382,7 +381,7 @@ class AsyncCover(QThread):
         self.finished.connect(lambda l=self: self._release(l))
 
     @staticmethod
-    def _release(loader: "AsyncCover") -> None:
+    def _release(loader: AsyncCover) -> None:
         AsyncCover._orphans.discard(loader)
         loader.deleteLater()
 

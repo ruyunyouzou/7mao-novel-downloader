@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """增量追更对话框：检查书架书籍是否有新章，勾选后只更新新章。"""
 
 from __future__ import annotations

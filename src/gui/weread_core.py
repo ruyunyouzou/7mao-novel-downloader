@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 微信读书核心封装：只读同步（官方 Agent Gateway）+ 本地书导入（网页 Cookie 传书）。
 
@@ -187,7 +186,7 @@ class WeReadClient:
         # （requests.Session 非线程安全，故用 thread-local 而非实例共享）。
         self._tls = threading.local()
 
-    def _session(self) -> "requests.Session":
+    def _session(self) -> requests.Session:
         sess = getattr(self._tls, "session", None)
         if sess is None:
             sess = requests.Session()

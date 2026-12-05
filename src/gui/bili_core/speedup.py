@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """哔哩轻小说「下载提速」控制器（仅哔哩内核使用，其他书源零影响）。
 
 设计约束
@@ -19,7 +18,7 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Callable, List, Optional
+from typing import Callable, Optional
 
 #: 内核现行间隔：15 次/分钟 = 4.0 秒/次（关闭提速时保持此值）
 DEFAULT_GAP = 4.0

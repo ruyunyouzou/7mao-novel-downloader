@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """正文段落顺序还原（移植自 bili_novel_packer 的 BiliNovelRestore）。
 
 哔哩轻小说用 chapterlog.js 把有效正文段落打乱，插入诱饵段落；原脚本只移动

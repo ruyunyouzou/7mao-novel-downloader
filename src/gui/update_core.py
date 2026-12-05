@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """更新检查：manifest 优先 + GitHub Releases 兜底（参考 olib 的更新清单机制）。
 
 设计要点
@@ -66,7 +65,7 @@ def _load_repo() -> str:
         if not path:
             continue
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if not isinstance(data, dict):
                 continue
@@ -86,7 +85,7 @@ def _branch() -> str:
     """读取分支名（默认 main）。"""
     try:
         from .resource_path import app_root
-        with open(os.path.join(app_root(), _CONFIG_FILE), "r", encoding="utf-8") as f:
+        with open(os.path.join(app_root(), _CONFIG_FILE), encoding="utf-8") as f:
             return str(json.load(f).get("branch") or "main").strip() or "main"
     except Exception:  # noqa: BLE001
         return "main"
@@ -127,7 +126,7 @@ def _cache_path() -> str:
 
 def _load_cache() -> Dict[str, Any]:
     try:
-        with open(_cache_path(), "r", encoding="utf-8") as f:
+        with open(_cache_path(), encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """xiaocse/Fanqie-novel-Downloader 上游实现的隔离包装（内置核心层）。
 
 本目录内 request_handler.py / config.py 均为上游原样文件，禁止手改。

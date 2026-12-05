@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """内置「更新日志」页面。
 
 数据源（本地打底 + 联网补充，全程容错）：
@@ -67,7 +66,7 @@ def _local_notes() -> str:
     try:
         path = resource_path("update-manifest.json")
         if path and os.path.isfile(path):
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 return str(json.load(f).get("notes") or "")
     except Exception:  # noqa: BLE001
         pass

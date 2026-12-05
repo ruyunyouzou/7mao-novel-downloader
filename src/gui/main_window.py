@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 桌面 GUI 主窗口（深色主题，复刻番茄小说下载器视觉风格）。
 
@@ -3041,7 +3040,7 @@ class MainWindow(QMainWindow):
         # 先给占位，再异步补真实图
         label.setPixmap(fallback_pixmap(title or "书", 72, 96))
 
-        def _apply(_u: str, img: "QImage") -> None:
+        def _apply(_u: str, img: QImage) -> None:
             if img and not img.isNull():
                 label.setPixmap(scaled_pixmap(img, 72, 96))
 

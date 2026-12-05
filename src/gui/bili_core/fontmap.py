@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """混淆字体映射（移植自 bestnite 使用的 font-mapper 思路）。
 
 哔哩轻小说部分章节最后一个 <p> 使用 ``font-family: "read"`` 的自定义字体，

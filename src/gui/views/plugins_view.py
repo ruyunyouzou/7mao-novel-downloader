@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 插件管理页（方案一：分组卡片墙 · 单列版）。
 
@@ -605,7 +604,7 @@ class PluginsView(QWidget):
             return
         # Python 语法校验
         try:
-            with open(src_path, "r", encoding="utf-8") as f:
+            with open(src_path, encoding="utf-8") as f:
                 compile(f.read(), src_path, "exec")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, tr("plugins.title"),

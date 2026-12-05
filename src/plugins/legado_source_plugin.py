@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """通用阅读书源内核插件。
 
 用户自行导入阅读（Legado）书源 JSON，插件提供：
@@ -21,7 +20,7 @@ from typing import Any, Dict, List, Optional
 import requests
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+    QAbstractItemView, QFileDialog, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QVBoxLayout, QWidget, QInputDialog,
 )
@@ -33,7 +32,7 @@ from gui.plugin.base import (
 )
 from gui.datastore import DataStore
 from gui.resource_path import resource_path
-from plugins.vendor.legado_lite import RuleEngine, SourceStore, LegadoBookSource
+from plugins.vendor.legado_lite import SourceStore, LegadoBookSource
 
 _PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -53,7 +52,7 @@ def load_preset_sources() -> List[Dict[str, Any]]:
     """读取内置预置书源；文件缺失/损坏时返回空列表，绝不影响插件加载。"""
     for path in _PRESET_CANDIDATES:
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list):
                 return data
@@ -358,7 +357,7 @@ class LegadoSourcePage(QWidget):
         if not path:
             return
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 text = f.read()
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "读取失败", str(exc))

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 增量追更核心：对比本地已下载章节数与线上目录，只取新增章节。
 
@@ -41,7 +40,7 @@ def estimate_local_chapters(file_path: str, fmt: str = "txt") -> int:
             r"|[Cc]hapter\s*\d+|序章|楔子|番外|尾声|后记)")
         count = 0
         # utf-8-sig 向下兼容无 BOM 文件，同时避免下载产物的 BOM 变成替换符
-        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as f:
+        with open(file_path, encoding="utf-8-sig", errors="replace") as f:
             for line in f:
                 if ch_re.match(line):
                     count += 1

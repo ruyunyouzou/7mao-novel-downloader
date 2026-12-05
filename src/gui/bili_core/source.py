@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """哔哩轻小说 BookSource —— 融合 packer 的算法还原 + bestnite 的浏览器兜底。
 
 两条路径：
@@ -16,7 +15,7 @@ from __future__ import annotations
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
@@ -387,7 +386,7 @@ class BiliBookSource(BookSource):
         with self._lock:
             if nid in self._catalog_cache:
                 return [dict(x) for x in self._catalog_cache[nid]]
-        from bs4 import BeautifulSoup, Tag
+        from bs4 import BeautifulSoup
         resp = self._get(session, f"{self.base_url}/novel/{nid}/catalog")
         soup = BeautifulSoup(resp.content, "html.parser")
         catalog: List[Dict] = []

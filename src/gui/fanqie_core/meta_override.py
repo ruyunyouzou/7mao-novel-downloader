@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """番茄书籍「官方元数据覆盖表」。
 
 背景：番茄手机 App 展示的书名/封面常常比 Web 端（fanqienovel.com）更新，

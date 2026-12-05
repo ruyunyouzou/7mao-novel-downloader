@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """自定义界面组件：标题栏、卡片容器、导航按钮等。"""
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QHBoxLayout, QLabel,
                                QPushButton, QFrame, QSizePolicy)
 
 from .style import (BG_TOP, BG_CARD, BORDER, BORDER_LIGHT, TEXT_DIM, TEXT,
-                    ACCENT, ACCENT_DARK, SUCCESS)
+                    ACCENT, ACCENT_DARK)
 from .version import VERSION_LABEL
 from .i18n import tr, manager as i18n_manager
 
@@ -50,7 +49,7 @@ def current_dark_theme() -> bool:
             return bool(value)
         for w in app.topLevelWidgets():
             if hasattr(w, "_dark_theme"):
-                return bool(getattr(w, "_dark_theme"))
+                return bool(w._dark_theme)
     return True
 
 

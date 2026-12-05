@@ -371,7 +371,7 @@ Gitee:https://gitee.com/xingyv1024/7mao-novel-downloader/
         # 添加css文件
         cssitems = []
         for i, css_file in enumerate(css):
-            with open(css_file, 'r', encoding='utf-8') as f:
+            with open(css_file, encoding='utf-8') as f:
                 css_content = f.read()
             cssitem = epub.EpubItem(
                 uid=f"css{i}", file_name=f"styles/{os.path.basename(css_file)}",

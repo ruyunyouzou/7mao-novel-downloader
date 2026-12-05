@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """纯 Qt 多效果动态背景引擎。
 
 在原有流光渐变（flow_background.FlowGradientWidget）之外，提供多种轻量

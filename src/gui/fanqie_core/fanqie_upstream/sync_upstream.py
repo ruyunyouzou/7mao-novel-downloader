@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """一键同步 xiaocse/Fanqie-novel-Downloader 上游实现。
 
 用法：
@@ -21,7 +20,7 @@ import json
 import os
 import sys
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 REPO = "xiaocse/Fanqie-novel-Downloader"
 BRANCH = "main"
@@ -70,7 +69,7 @@ def main() -> int:
         target = os.path.join(HERE, name)
         old = ""
         if os.path.isfile(target):
-            with open(target, "r", encoding="utf-8") as fh:
+            with open(target, encoding="utf-8") as fh:
                 old = fh.read()
         if old != content:
             with open(target, "w", encoding="utf-8") as fh:
@@ -85,7 +84,7 @@ def main() -> int:
         f"- 当前 commit：`{sha}`\n"
         f"- 提交时间：{date or '未知'}\n"
         f"- 提交说明：{message or '无'}\n"
-        f"- 最近同步：{datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n"
+        f"- 最近同步：{datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}\n\n"
         "## 同步方式\n\n"
         "```bash\n"
         "python3 src/gui/fanqie_core/fanqie_upstream/sync_upstream.py\n"

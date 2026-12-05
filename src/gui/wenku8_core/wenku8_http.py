@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8网络层：全栈浏览器指纹通道（httpcloak）+ requests 兜底。
 
 为什么需要这一层

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8 全站书籍索引（本地缓存）。
 
 通用方案，不针对任何具体书名做硬编码：
@@ -80,7 +79,7 @@ def load_catalog() -> Dict[str, dict]:
         return _catalog_cache
     books: Dict[str, dict] = {}
     try:
-        with open(_BUNDLED_CATALOG, "r", encoding="utf-8") as f:
+        with open(_BUNDLED_CATALOG, encoding="utf-8") as f:
             data = json.load(f)
         for page in (data.get("pages") or {}).values():
             if not isinstance(page, list):
@@ -116,7 +115,7 @@ def search_index_book(aid: str) -> Optional[dict]:
 def load_index() -> Dict[str, str]:
     """加载 ``{aid: 完整标题}``；文件不存在或损坏时返回空字典。"""
     try:
-        with open(_INDEX_FILE, "r", encoding="utf-8") as f:
+        with open(_INDEX_FILE, encoding="utf-8") as f:
             data = json.load(f)
         books = data.get("books") if isinstance(data, dict) else None
         if isinstance(books, dict):
@@ -142,7 +141,7 @@ def save_index(books: Dict[str, str]) -> None:
 def _index_stale(ttl: int) -> bool:
     """按给定 TTL 判断索引是否缺失/过期（挑刺 #24：支持目录模式长 TTL）。"""
     try:
-        with open(_INDEX_FILE, "r", encoding="utf-8") as f:
+        with open(_INDEX_FILE, encoding="utf-8") as f:
             data = json.load(f)
         built_at = float(data.get("built_at", 0))
         return (time.time() - built_at) > ttl

@@ -49,7 +49,7 @@ def load_user_config():
     
     if os.path.exists(user_config_path):
         try:
-            with open(user_config_path, 'r', encoding='utf-8') as f:
+            with open(user_config_path, encoding='utf-8') as f:
                 user_config = json.load(f)
                 
                 # 更新配置

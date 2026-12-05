@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 书籍卡片组件 + 卡片列表：复刻番茄小说下载器搜索页的卡片式结果。
 
@@ -39,7 +38,7 @@ def _intro_text(intro: str) -> str:
     return text[:80] + ("…" if len(text) > 80 else "")
 
 
-def _release_loader(loader: "CoverLoader") -> None:
+def _release_loader(loader: CoverLoader) -> None:
     _orphan_loaders.discard(loader)
     loader.deleteLater()
 

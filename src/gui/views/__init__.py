@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """GUI 标签页视图组件。"""
 
 from .shelf_view import ShelfView

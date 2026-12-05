@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """chapterlog.js 洗牌参数解析器（移植自 Montaro2017/bili_novel_packer 的 Dart 实现）。
 
 哔哩轻小说用 ``chapterlog.js`` 把正文段落打乱并插入诱饵段落。本模块负责从

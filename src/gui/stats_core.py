@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 本地阅读统计：基于 read_history / progress / shelf 数据做聚合，纯本地计算。
 

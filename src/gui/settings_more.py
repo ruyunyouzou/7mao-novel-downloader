@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """补充设置卡片：对照 olib 风格设置页新增的功能。
 
 包含：
@@ -369,7 +368,7 @@ class _NationColorRow(QFrame):
         self.swatch.setStyleSheet(
             f"QPushButton {{ {nt.bg_qss_decl(effective, fallback)} "
             f"border: 1px solid #888; border-radius: 4px; }}")
-        self.swatch.setToolTip((val or fallback + "（官方默认）"))
+        self.swatch.setToolTip(val or fallback + "（官方默认）")
         # 预览用有效色直接渲染（nation_icon 内部会按配色中心强制解析）
         self.icon_lbl.setPixmap(
             self.nation_icon_fn(self.nation, effective, 24).pixmap(24, 24))

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8（轻小说文库）登录对话框。
 
 对齐 mikufoxxx/Wenku8_Flutter：只保留账号密码登录（含官网浏览器内输入

@@ -10,7 +10,6 @@ from config import CONFIG
 
 class CookieGenerationError(Exception):
     """自定义 Cookie 生成错误"""
-    pass
 
 class RequestHandler:
     def __init__(self):
@@ -32,7 +31,7 @@ class RequestHandler:
 
         if os.path.exists(cookie_path):
             try:
-                with open(cookie_path, 'r', encoding='utf-8') as f:
+                with open(cookie_path, encoding='utf-8') as f:
                     cookie_data = json.load(f)
                     # 确保加载的是字符串类型
                     if isinstance(cookie_data, str):

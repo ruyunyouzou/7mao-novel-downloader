@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """书架标签页：展示本地已下载小说，支持打开、移除、筛选。"""
 
 from __future__ import annotations

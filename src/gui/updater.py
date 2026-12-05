@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """独立更新执行器（updater mode）。
 
 背景

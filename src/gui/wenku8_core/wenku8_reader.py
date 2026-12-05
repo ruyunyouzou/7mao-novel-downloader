@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8 详情/目录/正文读取与链接归一化。
 
 站点全站 GBK 编码；正文在 #content，明文无字体混淆（实测 2026-11）。
@@ -23,6 +22,7 @@ except Exception:  # noqa: BLE001 - 核心层/离线单测可能没有 GUI 包
 
 from .wenku8_auth import make_session, get_base_url
 from ..credit_clean import strip_front_credit_block
+from datetime import UTC
 
 BASE = "https://www.wenku8.cc"  # 兼容旧引用；实际请求统一走 _base()
 
@@ -186,13 +186,13 @@ def _retry_after_seconds(resp) -> float:
             return max(0.0, float(raw))
         except ValueError:
             from email.utils import parsedate_to_datetime
-            from datetime import datetime, timezone
+            from datetime import datetime
             dt = parsedate_to_datetime(raw)
             if dt is None:
                 return 0.0
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return max(0.0, (dt - datetime.now(timezone.utc)).total_seconds())
+                dt = dt.replace(tzinfo=UTC)
+            return max(0.0, (dt - datetime.now(UTC)).total_seconds())
     except Exception:  # noqa: BLE001
         return 0.0
 

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """哔哩轻小说搜索内核。
 
 站点搜索页：``https://www.bilinovel.net/search.html?searchkey={keyword}``

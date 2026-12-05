@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 本地数据持久化：书架、任务队列、历史记录。
 
@@ -83,7 +82,7 @@ class DataStore:
     def _load(path: str, default: Any) -> Any:
         try:
             if os.path.exists(path):
-                with open(path, "r", encoding="utf-8") as f:
+                with open(path, encoding="utf-8") as f:
                     data = json.load(f)
                 # 按默认值的类型校验：list 对 list，dict 对 dict
                 if isinstance(default, dict) and isinstance(data, dict):

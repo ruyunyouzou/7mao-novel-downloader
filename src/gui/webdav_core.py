@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 WebDAV 备份/恢复：把 ~/.qimao_gui 下的持久化 JSON 同步到 WebDAV 服务器
 （坚果云 / Nextcloud / 自建 WebDAV 等）。

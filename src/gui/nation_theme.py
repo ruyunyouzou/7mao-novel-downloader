@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """部件独立配色中心（国徽 / 文字 / 功能背景）+ 渐变色支持。
 
 设计目标
@@ -262,7 +261,7 @@ def load_presets() -> dict:
         from .resource_path import resource_path
         path = resource_path("assets", "gradient_presets.json")
         if os.path.isfile(path):
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 data = {

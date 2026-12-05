@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """文库8 搜索匹配：归一化模糊匹配（借鉴 mikufoxxx/Wenku8_Flutter）。
 
 设计要点（对齐参考项目 `lib/book_search.dart`，并针对中文轻小说书名扩展）：

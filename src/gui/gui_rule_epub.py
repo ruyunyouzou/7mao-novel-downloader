@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """GUI规则：把外部来的「乱 EPUB」用本项目统一的 EPUB 规则重新生成。
 
 用户诉求（原话要点）
@@ -316,7 +315,7 @@ def extract_epub_cover_file(epub_path: str, cache_dir: str = "") -> str:
         path = os.path.abspath(str(epub_path or ""))
         st = os.stat(path)
         key = hashlib.sha1(
-            f"{path}|{st.st_size}|{getattr(st, 'st_mtime_ns', 0)}".encode("utf-8")
+            f"{path}|{st.st_size}|{getattr(st, 'st_mtime_ns', 0)}".encode()
         ).hexdigest()[:16]
         out = os.path.join(root, f"{key}{_cover_ext(data)}")
         if not os.path.isfile(out):
@@ -380,7 +379,7 @@ class GuiRuleBookSource(BookSource):
 
     # ------------------------------------------------------------------ 解析
     def _parse(self) -> None:
-        from bs4 import BeautifulSoup, NavigableString
+        from bs4 import BeautifulSoup
         from ebooklib import epub, ITEM_DOCUMENT
 
         if not self.path or not os.path.isfile(self.path):

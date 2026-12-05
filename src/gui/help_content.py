@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """内置说明书文本源。
 
 优先读取项目根目录的 ``使用说明书.md``；打包时该文件由 build.spec 收集到
@@ -39,7 +38,7 @@ def load_manual() -> str:
             sig = (path, st.st_mtime_ns, st.st_size)
             if _manual_cache is not None and _manual_cache[0] == sig:
                 return _manual_cache[1]
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 text = f.read()
             _manual_cache = (sig, text)
             return text

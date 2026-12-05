@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """下载选项对话框：选择章节范围、格式，并预览输出文件名。
 
 EPUB 排版选项只影响本次下载（临时覆盖全局设置），不修改设置页的持久化值。
@@ -37,7 +36,7 @@ _orphan_cover_hd_workers = set()
 _orphan_hero_loaders = set()
 
 
-def _release_hero_loader(loader: "QThread") -> None:
+def _release_hero_loader(loader: QThread) -> None:
     _orphan_hero_loaders.discard(loader)
     try:
         loader.deleteLater()
@@ -97,7 +96,7 @@ class _HeroCoverLoader(QThread):
             pass
 
 
-def _release_cover_hd_worker(worker: "_CoverHDWorker") -> None:
+def _release_cover_hd_worker(worker: _CoverHDWorker) -> None:
     _orphan_cover_hd_workers.discard(worker)
     try:
         worker.deleteLater()
@@ -318,7 +317,7 @@ class _BookCoverFetchEnhanceWorker(QThread):
         # 避免七猫状态标签被「正在清晰化 100%」覆盖掉完成文案。
 
 
-def _release_catalog_worker(worker: "QThread") -> None:
+def _release_catalog_worker(worker: QThread) -> None:
     """目录 worker 的统一回收钩子（文库8 / 哔哩共用）。
 
     只从全局孤儿集合摘除并 deleteLater；线程体已由 finished 信号保证结束，

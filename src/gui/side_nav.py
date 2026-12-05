@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 左侧导航栏组件（复刻番茄小说下载器的侧边栏布局）。
 
@@ -41,7 +40,7 @@ SIDEBAR_DEFAULT_WIDTH = 208
 class SideResizeHandle(QFrame):
     """侧栏右缘的拖拽手柄：左右拖动在 [SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH] 间调整侧栏宽度。"""
 
-    def __init__(self, side_nav: "SideNavWidget", parent=None) -> None:
+    def __init__(self, side_nav: SideNavWidget, parent=None) -> None:
         super().__init__(parent)
         self._nav = side_nav
         self.setFixedWidth(5)
@@ -267,7 +266,7 @@ class NavButton(QPushButton):
         self._children: list = []
         self._expanded = True
 
-    def add_group_child(self, child: "NavButton") -> None:
+    def add_group_child(self, child: NavButton) -> None:
         if not hasattr(self, "_children"):
             self.init_group()
         self._children.append(child)

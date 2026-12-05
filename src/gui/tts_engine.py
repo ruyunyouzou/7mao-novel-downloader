@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """统一听书引擎：edge-tts（高质量，联网）优先，系统 TTS 兜底。
 
 - edge-tts 模式：把文本合成 MP3 临时文件，用 QMediaPlayer 播放；支持二次元

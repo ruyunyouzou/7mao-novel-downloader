@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 七猫小说真实下载核心（从用户提供的 v4.0.4 源码 + 作者继任项目公开协议还原）。
 
@@ -752,7 +751,7 @@ class _ImageWriter:
         return f"[插图: {self.write(url)}]"
 
 
-def _txt_images(text: str, writer: Optional["_ImageWriter"] = None) -> str:
+def _txt_images(text: str, writer: Optional[_ImageWriter] = None) -> str:
     """把正文里的插图标记转成 TXT 可读引用。
 
     - 有 writer（文库8）：图片已落地到本地目录，引用本地文件名；缺图由
@@ -1024,14 +1023,6 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                     pass
             if cover_img:
                 book.set_cover("cover.jpg", cover_img)
-            # 对话着色：在下载时把人物对话固化为带颜色的 span，写进 EPUB 文件本身。
-            # 固定用浅色色板（深色字），因为绝大多数 EPUB 阅读器是白底，兼容性最好。
-            # 这与阅读器的事后渲染开关是两回事：这里改的是落盘文件，任何阅读器打开都带色。
-            if colorize_dialogue:
-                try:
-                    from .dialogue_highlight import highlight_text  # 包内相对导入
-                except ImportError:  # 插件以顶层模块加载时的兜底
-                    from gui.dialogue_highlight import highlight_text
             # 内嵌排版 CSS（严格只动标题字体/颜色，正文保持阅读器默认）：
             # - 正文 p / body 不设 font-family、不设字号、不设颜色 → 完全不变
             # - 章节标题：字号与正文相同(1em)、居中、用所选章节字体 + 章名高亮色

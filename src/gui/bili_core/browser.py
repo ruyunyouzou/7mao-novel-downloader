@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Playwright 浏览器兜底（移植自 bestnite/bilinovel-downloader）。
 
 当算法路径无法解析 chapterlog.js、或页面用 CSS 把诱饵段落设为隐藏时，

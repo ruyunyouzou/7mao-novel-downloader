@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Calibre 接入页：管理 Calibre 书库、用 ebook-edit 随时编辑 EPUB、格式转换。
 

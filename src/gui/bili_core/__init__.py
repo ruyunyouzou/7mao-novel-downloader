@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """哔哩轻小说内核（融合 bili_novel_packer 算法 + bestnite 浏览器兜底）。
 
 - chapterlog：chapterlog.js 洗牌参数解析 + 安全整数表达式求值

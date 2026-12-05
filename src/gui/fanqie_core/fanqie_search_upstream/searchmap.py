@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 番茄小说 网页版「搜索/列表」字体映射（search font）。
 源码：fanqienovel.com 网页搜索接口返回的 PUA 私有区码点，通过与 /api/book/info

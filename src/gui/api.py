@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 对 SLQimao 核心能力的非交互式封装，供 GUI 调用。
 

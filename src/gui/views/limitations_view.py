@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """受限功能占位说明页。
 
 展示当前未接入的能力（如漫画/短剧、官方授权音色、移动端、镜像加速等），
@@ -15,9 +14,8 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame, QLabel, QSizePolicy,
 )
 
-from .. import nation_theme
 from ..style import (
-    BG_CARD, BORDER, TEXT, TEXT_DIM, ACCENT, WARN,
+    TEXT_DIM, ACCENT, WARN,
     accent_color, modern_scrollbar_qss,
 )
 from ..widgets import nation_icon

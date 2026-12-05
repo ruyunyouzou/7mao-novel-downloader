@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """一键升级：下载新版 zip → 安全解压 → 拉起独立 updater → 主程序退出。
 
 流程（与 gui/updater.py 配套）

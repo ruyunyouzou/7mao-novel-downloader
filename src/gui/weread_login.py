@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 微信读书扫码登录核心（参考 Olib mobile 的 WereadMobileClient 实现）。
 
@@ -102,7 +101,7 @@ class WeReadMobileSession:
         }
 
     @staticmethod
-    def from_dict(data: Dict[str, Any]) -> "WeReadMobileSession":
+    def from_dict(data: Dict[str, Any]) -> WeReadMobileSession:
         if not isinstance(data, dict):
             raise WeReadLoginError("保存的登录态格式不正确")
         vid = str(data.get("vid") or data.get("wr_vid") or "")
@@ -292,7 +291,7 @@ class WeReadQrLogin:
         timestamp = int(time.time() * 1000)
         random_value = secrets.randbelow(1000)
         signature = hashlib.sha256(
-            f"{timestamp}{device_id}{random_value}".encode("utf-8")
+            f"{timestamp}{device_id}{random_value}".encode()
         ).hexdigest()
         payload = {
             "appFirstInstall": 1,
@@ -353,7 +352,7 @@ class WeReadQrLogin:
         timestamp = int(time.time() * 1000)
         random_value = secrets.randbelow(1000) + 1
         signature = hashlib.sha256(
-            f"{timestamp}{session.device_id}{random_value}".encode("utf-8")
+            f"{timestamp}{session.device_id}{random_value}".encode()
         ).hexdigest()
         payload = {
             "deviceId": session.device_id,
@@ -433,7 +432,7 @@ def load_session(store: Any) -> Optional[WeReadMobileSession]:
     if not path or not os.path.isfile(path):
         return None
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
         return WeReadMobileSession.from_dict(data)
     except Exception:  # noqa: BLE001

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 阅读器视图：在线/离线阅读本地 TXT 与 EPUB 小说。
 
@@ -920,13 +919,13 @@ class ReaderView(QWidget):
         # 带 BOM 时用 utf-8 会在首行留下 \ufeff 乱码字符，故优先 sig。
         for enc in ("utf-8-sig", "gbk", "gb18030"):
             try:
-                with open(path, "r", encoding=enc) as f:
+                with open(path, encoding=enc) as f:
                     text = f.read()
                 break
             except UnicodeDecodeError:
                 continue
         else:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
+            with open(path, encoding="utf-8", errors="replace") as f:
                 text = f.read()
 
         lines = text.splitlines()

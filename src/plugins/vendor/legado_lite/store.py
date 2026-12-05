@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """书源存储：复用宿主 DataStore，不额外写文件到安装目录。"""
 
 from __future__ import annotations

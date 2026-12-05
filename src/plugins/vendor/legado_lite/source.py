@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """把阅读书源包装成宿主 BookSource，复用 build_txt 的全部导出能力。"""
 
 from __future__ import annotations
@@ -18,7 +17,7 @@ try:
 except ImportError:  # 顶层模块加载兜底
     from qimao_core import BookSource  # type: ignore
 
-from .engine import RuleEngine, parse_request_url
+from .engine import RuleEngine
 
 # 进程级闸门：与成熟项目一致，所有书源请求共用，避免并发撞风控。
 _SITE_GATE = threading.Semaphore(3)

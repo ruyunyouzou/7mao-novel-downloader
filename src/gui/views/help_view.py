@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """内置使用说明书页面（方案 A：门户卡片首页）。
 
 首页是 Hero 横幅 + 功能分区卡片网格（国徽图标），点击卡片进入该分区章节
@@ -128,7 +127,7 @@ class _AccentDot(QFrame):
 class HelpColorDialog(QDialog):
     """使用说明页内的色彩修改入口：主题色 + 深浅模式 + 完整配色中心。"""
 
-    def __init__(self, view: "HelpView", parent=None) -> None:
+    def __init__(self, view: HelpView, parent=None) -> None:
         super().__init__(parent or view)
         self.view = view
         self.store = view.store
