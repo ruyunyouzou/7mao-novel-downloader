@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
 )
 
+from .user_agents import DESKTOP_CHROME_124
 from . import bili_core
 
 _BASE = "https://www.bilinovel.net"
@@ -38,9 +39,7 @@ def _shared_bili_profile():
     from PySide6.QtWebEngineCore import QWebEngineProfile
     if _BILI_PROFILE is None:
         _BILI_PROFILE = QWebEngineProfile("bili-shared")
-        _BILI_PROFILE.setHttpUserAgent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        _BILI_PROFILE.setHttpUserAgent(DESKTOP_CHROME_124)
     return _BILI_PROFILE
 
 

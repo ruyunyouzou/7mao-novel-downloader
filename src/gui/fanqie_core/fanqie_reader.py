@@ -10,6 +10,7 @@
 """
 
 from __future__ import annotations
+from ..user_agents import FANQIE_UA_POOL
 
 import html as _html
 import io
@@ -46,14 +47,7 @@ _ACCEPT_ENCODING = "gzip, deflate, br" if _has_brotli() else "gzip, deflate"
 
 # 真实浏览器请求头：番茄对只有 UA 的极简请求会返回验证/拦截页
 # （该页面不含 __INITIAL_STATE__，正是"读者页缺少数据"报错的根因）。
-_UA_POOL = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-)
+_UA_POOL = FANQIE_UA_POOL
 
 _HEADERS = {
     "User-Agent": _UA_POOL[0],

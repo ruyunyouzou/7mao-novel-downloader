@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPixmap
 
+from .user_agents import DESKTOP_CHROME_UA
 from . import render_quality
 from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 
@@ -35,10 +36,7 @@ from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 # HTML 页面）。所有页面共用这一套浏览器头：UA + 站点 Referer，必要时配合
 # Accept 头。这是"全部书封面都显示占位图"的根因修复——之前多个加载点都用
 # requests.get(url) 裸请求，统一改走这里。
-_COVER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+_COVER_UA = DESKTOP_CHROME_UA
 
 
 def _is_image_bytes(content: bytes) -> bool:

@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal, Qt
 
+from .user_agents import WENKU8_EDGE_UA
 from .wenku8_core.wenku8_auth import get_base_url, get_cookie
 from .wenku8_core.wenku8_match import matches as _matches, relevance as _relevance
 from .wenku8_core.wenku8_search import _extract_books
@@ -25,10 +26,7 @@ from .wenku8_core.wenku8_web_context import (
 )
 
 # 与参考 App 发行包一致的桌面浏览器指纹（Cloudflare 放行 WebView 时使用）
-_WEB_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
-)
+_WEB_UA = WENKU8_EDGE_UA
 
 
 def build_search_url(base: str, keyword: str, page: int = 1) -> str:

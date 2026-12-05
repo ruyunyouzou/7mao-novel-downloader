@@ -18,17 +18,16 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..user_agents import WENKU8_IMAGE_UA, WENKU8_IMAGE_UA_ALT
 from ..image_sniff import is_image_bytes as _sniff_is_image_bytes
 
 # 正文里插图 URL 的占位标记（wenku8_reader.fetch_chapter_text 写入）
 IMG_MARK_RE = re.compile(r"\[\[WENKU8IMG:([^\]]+)\]\]")
 
 # 文库8图片服务器要求浏览器头，伪装 Edge；与 cover_helper 保持一致
-IMAGE_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
+IMAGE_UA = WENKU8_IMAGE_UA
 # 备用 UA：主 UA 连续失败时轮换，规避单一指纹被限流
-IMAGE_UA_ALT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
+IMAGE_UA_ALT = WENKU8_IMAGE_UA_ALT
 # 简短 UA：调研 open source 项目（fateking27/mojimoon）证实完整浏览器 UA
 # 反而更容易被 Cloudflare 拦，简短 UA / okhttp 更稳，作为轮换的一环。
 IMAGE_UA_SHORT = "Mozilla/5.0"

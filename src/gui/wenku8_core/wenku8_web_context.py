@@ -21,14 +21,12 @@ clearance 不再跨上下文丢失。UA 与参考 App 发行版一致。
 """
 
 from __future__ import annotations
+from ..user_agents import WENKU8_EDGE_UA
 
 from typing import List, Tuple
 
 # 与参考 App 发行包一致的桌面 Edge 指纹（Cloudflare 放行 WebView 时使用）
-WEB_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
-)
+WEB_UA = WENKU8_EDGE_UA
 
 # 进程级共享 profile（GUI 线程惰性创建，模块持有强引用，避免随对话框销毁）
 _SHARED_PROFILE = None

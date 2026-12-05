@@ -25,6 +25,7 @@ try:
 except ImportError:  # 顶层模块兜底
     from qimao_core import BookSource  # type: ignore
 
+from ..user_agents import BILI_UA_POOL
 from ..image_sniff import is_image_bytes
 from . import chapterlog, restore, fontmap
 from .browser import BrowserFallback
@@ -56,12 +57,7 @@ _UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
 # 方案）。仅用于并发预取的工作线程，主流程仍用调用方传入的 session。
 _UA_POOL = (
     _UA,
-    "Mozilla/5.0 (Linux; Android 11; K) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
-    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    *BILI_UA_POOL,
 )
 _WORKER_TLS = threading.local()
 

@@ -22,6 +22,7 @@
 """
 
 from __future__ import annotations
+from ..user_agents import DESKTOP_CHROME_UA
 
 import io
 import json
@@ -50,10 +51,7 @@ _IMG_HOSTS = (
     "lain.bangumi.one",
     "bgmimg.anibt.net",
 )
-_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+_UA = DESKTOP_CHROME_UA
 _MIN_W, _MIN_H = 300, 420          # 大图有效性阈值（对齐 kaiwen.work）
 _NEG_TTL = 7 * 24 * 3600           # 失败负缓存 7 天
 _OK_TTL = 30 * 24 * 3600           # 成功映射 30 天

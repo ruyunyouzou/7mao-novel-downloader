@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from .user_agents import DESKTOP_CHROME_120
 from .weread_login import VERSION_HEADERS, WeReadMobileSession
 
 # ---------------------------------------------------------------- 常量
@@ -44,10 +45,7 @@ I_WEREAD = "https://i.weread.qq.com"
 SUPPORTED_FORMATS = (".epub", ".pdf", ".txt", ".mobi", ".azw3")
 MAX_SIZE_MB = 200
 
-UA_WEB = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-)
+UA_WEB = DESKTOP_CHROME_120
 
 
 class WeReadError(Exception):

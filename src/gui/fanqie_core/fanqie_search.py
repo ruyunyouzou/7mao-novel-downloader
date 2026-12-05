@@ -19,14 +19,12 @@ from typing import Any, Dict, List
 
 import requests
 
+from ..user_agents import DESKTOP_CHROME_121
 from .fanqie_search_upstream.abogus import ABogus
 from .fanqie_search_upstream.searchmap import SEARCH_MAP
 
 _API = "https://fanqienovel.com/api/author/search/search_book/v1"
-_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
-)
+_UA = DESKTOP_CHROME_121
 
 
 def decode_search(text: Any) -> str:
