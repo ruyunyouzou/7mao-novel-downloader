@@ -10,6 +10,7 @@
 """
 
 from __future__ import annotations
+from ..thread_session import thread_session
 from ..user_agents import FANQIE_UA_POOL
 
 import html as _html
@@ -74,11 +75,7 @@ _TLS = threading.local()
 
 
 def _get_session() -> requests.Session:
-    session = getattr(_TLS, "session", None)
-    if session is None:
-        session = requests.Session()
-        _TLS.session = session
-    return session
+    return thread_session(requests.Session, holder=_TLS)
 
 
 def _browser_headers(url: str = "", ua: str = "") -> dict:

@@ -37,6 +37,8 @@ import urllib.parse
 
 import requests
 
+from ..thread_session import thread_session
+
 # --------------------------------------------------------------------------
 # 加密库惰性加载（缺依赖时抛出明确错误，交由 SourceManager 故障转移回官网源）
 # --------------------------------------------------------------------------
@@ -416,11 +418,7 @@ _TLS = threading.local()
 
 
 def _get_session():
-    s = getattr(_TLS, "session", None)
-    if s is None:
-        s = requests.Session()
-        _TLS.session = s
-    return s
+    return thread_session(requests.Session, holder=_TLS)
 
 
 def build_query(item_id, aid=13):

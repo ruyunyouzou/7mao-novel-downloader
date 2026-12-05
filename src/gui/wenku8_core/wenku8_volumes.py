@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..thread_session import thread_session
 from ..user_agents import WENKU8_IMAGE_UA, WENKU8_IMAGE_UA_ALT
 from ..image_sniff import is_image_bytes as _sniff_is_image_bytes
 
@@ -60,17 +61,8 @@ def _image_session():
     requests.Session 非线程安全，必须放 threading.local 每线程独立持有，
     由线程池长期复用（与正文的 CloakSession 模型一致）。
     """
-    import threading
     import requests
-    tls = getattr(_image_session, "_tls", None)
-    if tls is None:
-        tls = threading.local()
-        _image_session._tls = tls
-    sess = getattr(tls, "session", None)
-    if sess is None:
-        sess = requests.Session()
-        tls.session = sess
-    return sess
+    return thread_session(requests.Session, holder=_image_session)
 
 
 def download_image(url: str, timeout: int = 15, attempts: int = 5) -> bytes:

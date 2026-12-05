@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from .thread_session import ThreadLocalSession
 from .user_agents import DESKTOP_CHROME_120
 from .weread_login import VERSION_HEADERS, WeReadMobileSession
 
@@ -182,14 +183,10 @@ class WeReadClient:
         self.timeout = timeout
         # 线程本地 Session：仪表盘并发拉取时每个工作线程复用自己的 TCP 连接
         # （requests.Session 非线程安全，故用 thread-local 而非实例共享）。
-        self._tls = threading.local()
+        self._sess_pool = ThreadLocalSession(requests.Session)
 
     def _session(self) -> requests.Session:
-        sess = getattr(self._tls, "session", None)
-        if sess is None:
-            sess = requests.Session()
-            self._tls.session = sess
-        return sess
+        return self._sess_pool.get()
 
     def call(self, api_name: str, **params: Any) -> Dict[str, Any]:
         if not self.api_key:
