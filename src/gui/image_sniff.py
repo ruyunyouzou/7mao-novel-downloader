@@ -52,11 +52,9 @@ def is_image_bytes(data: bytes, reject_html: bool = False) -> bool:
         if any(marker in head for marker in _BLOCK_MARKERS):
             return False
     return (
-        data.startswith(_JPEG_SOI)
-        or data.startswith(_PNG_SIG)
+        data.startswith((_JPEG_SOI, _PNG_SIG, _BMP_SIG))
         or data[:6] in _GIF_SIGS
         or _is_webp(data)
-        or data.startswith(_BMP_SIG)
     )
 
 

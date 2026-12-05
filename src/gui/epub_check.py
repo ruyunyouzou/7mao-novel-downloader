@@ -99,7 +99,7 @@ def _python_validate(path: str) -> Dict[str, Any]:
                             errors.append("OPF 缺少 spine")
                         if "<manifest" not in opf:
                             errors.append("OPF 缺少 manifest")
-            if not any(n.endswith(".xhtml") or n.endswith(".html") for n in names):
+            if not any(n.endswith((".xhtml", ".html")) for n in names):
                 warnings.append("未发现章节 XHTML 文件")
         return {"ok": not errors, "engine": "python", "errors": errors, "warnings": warnings}
     except zipfile.BadZipFile:

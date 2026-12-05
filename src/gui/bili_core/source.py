@@ -493,8 +493,7 @@ class BiliBookSource(BookSource):
             return b""
         try:
             data = self.get_image(url)
-            if data and (data.startswith(b"\xff\xd8\xff")
-                         or data.startswith(b"\x89PNG")):
+            if data and is_image_bytes(data):
                 return data
         except Exception:  # noqa: BLE001
             pass

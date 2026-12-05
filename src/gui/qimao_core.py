@@ -1007,13 +1007,8 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                         resp = session.get(url, headers=cov_headers, timeout=15)
                         raw = resp.content or b""
                         # 只接受真实图片；403/404 的 HTML 页直接丢弃
-                        magic = (
-                            raw.startswith(b"\xff\xd8\xff") or   # JPEG
-                            raw.startswith(b"\x89PNG\r\n\x1a\n") or  # PNG
-                            raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a") or
-                            raw.startswith(b"RIFF")  # WebP
-                        )
-                        cover_img = raw if magic else b""
+                        # （WebP 需 RIFF+WEBP 双条件，仅判 RIFF 前缀会放过任意 RIFF 容器）
+                        cover_img = raw if _sniff_is_image_bytes(raw) else b""
                 except Exception:  # noqa: BLE001
                     pass
             if cover_img:
