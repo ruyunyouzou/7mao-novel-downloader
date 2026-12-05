@@ -18,6 +18,7 @@ from gui.plugin.base import (
     Plugin, PluginMeta, DownloaderBase, DownloadResult, DownloadCancelled,
 )
 from gui.bili_core import BiliBookSource
+from gui.image_sniff import is_image_bytes as _sniff_is_image_bytes
 
 
 class BiliNovelDownloader(DownloaderBase):
@@ -78,7 +79,7 @@ class BiliNovelDownloader(DownloaderBase):
                 if os.path.isfile(hd_path):
                     with open(hd_path, "rb") as fh:
                         raw = fh.read()
-                    if raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG"):
+                    if _sniff_is_image_bytes(raw):
                         cover = raw
             except Exception:  # noqa: BLE001 - 封面失败不影响下载
                 pass
@@ -98,8 +99,7 @@ class BiliNovelDownloader(DownloaderBase):
         # 1) 该卷自己的封面（目录页 volume-cover）
         if hasattr(source, "volume_cover_bytes"):
             vc = source.volume_cover_bytes(vol_name)
-            if vc and (vc.startswith(b"\xff\xd8\xff")
-                       or vc.startswith(b"\x89PNG")):
+            if vc and _sniff_is_image_bytes(vc):
                 return vc
         # 2) AI 超分兜底
         hd_path = str(kwargs.get("hd_cover_path", "") or "").strip()
@@ -108,15 +108,14 @@ class BiliNovelDownloader(DownloaderBase):
                 if os.path.isfile(hd_path):
                     with open(hd_path, "rb") as fh:
                         raw = fh.read()
-                    if raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG"):
+                    if _sniff_is_image_bytes(raw):
                         return raw
             except Exception:  # noqa: BLE001
                 pass
         # 3) 整本原图兜底
         try:
             cover = source.cover_bytes(str(book_id), session)
-            if cover and (cover.startswith(b"\xff\xd8\xff")
-                          or cover.startswith(b"\x89PNG")):
+            if cover and _sniff_is_image_bytes(cover):
                 return cover
         except Exception:  # noqa: BLE001
             pass

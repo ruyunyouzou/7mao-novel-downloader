@@ -162,7 +162,7 @@ def mirror_channels(download_url: str, official_page: str) -> list:
     if official_page:
         channels.append({"name": "GitHub 官方下载", "url": official_page})
     raw = str(download_url or "")
-    if raw.startswith("http://") or raw.startswith("https://"):
+    if raw.startswith(("http://", "https://")):
         for name, prefix in _MIRROR_PREFIXES:
             channels.append({"name": name, "url": prefix + raw.lstrip("/")})
     return channels[:8]

@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gui.plugin.base import (
     Plugin, PluginMeta, DownloaderBase, DownloadResult, DownloadCancelled,
 )
+from gui.image_sniff import is_image_bytes as _sniff_is_image_bytes
 from gui.qimao_core import build_txt
 
 
@@ -83,7 +84,7 @@ class QimaoRealDownloader(DownloaderBase):
                     if _os.path.isfile(_hd_path):
                         with open(_hd_path, "rb") as _f:
                             _raw = _f.read()
-                        if _raw.startswith(b"\xff\xd8\xff") or _raw.startswith(b"\x89PNG"):
+                        if _sniff_is_image_bytes(_raw):
                             _hd_cover = _raw
                 except Exception:  # noqa: BLE001 - 封面失败不影响下载
                     _hd_cover = b""
