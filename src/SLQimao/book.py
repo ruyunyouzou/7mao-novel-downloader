@@ -527,7 +527,7 @@ def search() -> str | None:
                 if choice_ == "r":
                     clear_screen()
                     break
-                elif choice_.isdigit():
+                if choice_.isdigit():
                     choice = int(choice_)
                     if choice > len(books):
                         print("输入无效，请重新输入。")
@@ -535,8 +535,7 @@ def search() -> str | None:
                     chosen_book = books[choice - 1]
                     book_id = chosen_book['id']
                     return book_id
-                else:
-                    print("输入无效，请重新输入。")
-                    continue
+                print("输入无效，请重新输入。")
+                continue
     except KeyboardInterrupt:
-        return
+        return None

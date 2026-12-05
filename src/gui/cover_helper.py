@@ -29,6 +29,7 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPixmap
 
 from . import render_quality
+from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 
 # 封面图 CDN（如 img.wenku8.com）会拦截无浏览器指纹的裸 requests（403 返回
 # HTML 页面）。所有页面共用这一套浏览器头：UA + 站点 Referer，必要时配合
@@ -42,18 +43,7 @@ _COVER_UA = (
 
 def _is_image_bytes(content: bytes) -> bool:
     """魔数校验，拒绝把 403 的 HTML 错误页当图片喂给 QImage。"""
-    c = (content or b"")[:512]
-    low = c.lower()
-    if (b"<html" in low or b"<!doctype" in low or b"<h1>welcome</h1>" in low
-            or b"attention required" in low or b"just a moment" in low):
-        return False
-    return (
-        content.startswith(b"\xff\xd8")              # JPEG
-        or content.startswith(b"\x89PNG\r\n\x1a\n")  # PNG
-        or content.startswith(b"GIF8")               # GIF
-        or (content[:4] == b"RIFF" and content[8:12] == b"WEBP")
-        or content.startswith(b"BM")                 # BMP
-    )
+    return _sniff_is_image_bytes(content, reject_html=True)
 
 
 def _fetch_cover_cloak(url: str, timeout: int, referer: str = "") -> bytes:

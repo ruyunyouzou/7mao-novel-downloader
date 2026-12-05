@@ -699,13 +699,13 @@ def test_get_image_reads_prefetch_cache_without_network(monkeypatch):
 
     src = BiliBookSource(use_browser_fallback=False)
     url = "https://img.example/cached.jpg"
-    src._image_cache[url] = b"\x89PNGcached"
+    src._image_cache[url] = b"\x89PNG\r\n\x1a\ncached"
 
     def explode(*args, **kwargs):
         raise AssertionError("命中缓存不应发网络请求")
 
     monkeypatch.setattr(src, "_session", explode)
-    assert src.get_image(url) == b"\x89PNGcached"
+    assert src.get_image(url) == b"\x89PNG\r\n\x1a\ncached"
 
 
 def test_is_image_bytes():
@@ -713,7 +713,7 @@ def test_is_image_bytes():
     from gui.bili_core.source import BiliBookSource
 
     assert BiliBookSource._is_image_bytes(b"\xff\xd8\xff...")
-    assert BiliBookSource._is_image_bytes(b"\x89PNG...")
+    assert BiliBookSource._is_image_bytes(b"\x89PNG\r\n\x1a\n...")
     assert BiliBookSource._is_image_bytes(b"GIF89a......")
     assert BiliBookSource._is_image_bytes(b"RIFF____WEBP")
     assert not BiliBookSource._is_image_bytes(b"")
@@ -980,13 +980,13 @@ def test_prefetch_rescues_failed_images(monkeypatch):
             # 前 3 次（首轮并发失败）给错误页，第 4 次起（补抓）给真图
             if len(calls) <= 3:
                 return type("R", (), {"content": b"<html>error</html>"})()
-            return type("R", (), {"content": b"\x89PNGrescued"})()
+            return type("R", (), {"content": b"\x89PNG\r\n\x1a\nrescued"})()
 
     monkeypatch.setattr(src, "_session", lambda: _S())
     monkeypatch.setattr(_time, "sleep", lambda *_: None)
 
     src._prefetch_images(texts)
-    assert src._image_cache.get(url) == b"\x89PNGrescued"
+    assert src._image_cache.get(url) == b"\x89PNG\r\n\x1a\nrescued"
 
 
 def test_chapter_text_collects_images_from_all_pages(monkeypatch):

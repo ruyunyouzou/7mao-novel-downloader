@@ -31,6 +31,7 @@ from Crypto.Util.Padding import unpad
 
 # 七猫接口签名（全项目唯一实现，与 SLQimao 内核逐位等价）
 from . import qimao_sign as _qimao_sign
+from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 
 # 诊断日志：失败汇总写入 ~/.qimao_gui/logs/，让「99 章失败」可自证原因。
 # 日志不可用时静默降级为 None，绝不影响下载主流程（含离线单测场景）。
@@ -569,7 +570,7 @@ class BookSource:
         其正文来自本地缓存 ZIP 解密，已足够快）。支持并发的书源（番茄）覆写此方法：
         工作线程只做纯网络抓取，on_progress 由主线程回调以安全触发进度/取消检查。
         """
-        return None
+        return
 
     def fetch_source_info(self, book_id: str, session) -> Dict:
         """可选：站点专属的额外元信息（番茄简介等），默认空。"""
@@ -980,12 +981,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
             cover_img = b""
 
             def _is_cover_image(raw: bytes) -> bool:
-                return bool(
-                    raw.startswith(b"\xff\xd8\xff") or
-                    raw.startswith(b"\x89PNG") or
-                    raw[:6] in (b"GIF87a", b"GIF89a") or
-                    (len(raw) >= 12 and raw[8:12] == b"WEBP")
-                )
+                return _sniff_is_image_bytes(raw)
 
             # cover_bytes：文库8整本下载的 Bangumi 官方高清封面（最高优先级）。
             if cover_bytes and _is_cover_image(cover_bytes):

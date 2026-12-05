@@ -264,10 +264,9 @@ eula_date:
 
             if v1 < v2:
                 return -1
-            elif v1 > v2:
+            if v1 > v2:
                 return 1
-            else:
-                return 0
+            return 0
         owner = "xingyv1024"
         repo = "7mao-novel-downloader"
         api_url = f"https://gitee.com/api/v5/repos/{owner}/{repo}/releases/latest"
@@ -279,7 +278,7 @@ eula_date:
             print(yellow + '测试版本，检查更新已关闭！')
             print(yellow + '注意！您正在使用测试/预览版本！\n该版本可能极不稳定，不建议在生产环境中使用！')
             input('按Enter键继续...')
-            return
+            return None
 
         # noinspection PyBroadException
         try:
@@ -317,8 +316,8 @@ eula_date:
                         if result:
                             open_url()
                         root.destroy()
-                        return
-                    elif "!very important!" in release_describe:
+                        return None
+                    if "!very important!" in release_describe:
                         # 如果是，则弹窗提示
                         import tkinter as tk
                         from tkinter import messagebox
@@ -340,7 +339,7 @@ eula_date:
                     elif "|notification|" in release_describe:
                         print(f"检测到通知：\n{release_describe}")
                         input("按Enter键继续...\n")
-                        return
+                        return None
                     print(
                         "检测到新版本\n更新可用！请到 https://gitee.com/xingyv1024/7mao-novel-downloader/releases/latest 下载最新版")
                     print(f"更新内容:\n{release_describe}")
@@ -402,23 +401,23 @@ QQ： 外1群：149050832  外2群：667146297
                 clear_screen()
                 print("您已进入正常下载模式：")
                 break
-            elif choice == '2':
+            if choice == '2':
                 self.mode = "batch"
                 clear_screen()
                 print("您已进入自动批量下载模式:")
                 break
-            elif choice == '3':
+            if choice == '3':
                 self.mode = "chapter"
                 clear_screen()
                 print("您已进入分章保存模式:")
                 break
-            elif choice == '4':
+            if choice == '4':
                 self.mode = "epub"
                 clear_screen()
                 print("您已进入EPUB模式，将输出epub电子书文件。\n")
                 # print("EPUB模式正在开发中，敬请期待\n")
                 break
-            elif choice == '5':
+            if choice == '5':
                 clear_screen()
                 print("""作者：星隅（shing-yu）
     
@@ -478,17 +477,15 @@ gitee地址:https://gitee.com/xingyv1024/7mao-novel-downloader
                             sure = "no"
                         if sure.lower() == "yes":
                             break
-                        elif sure.lower() == "no":
+                        if sure.lower() == "no":
                             flag2 = False
                             break
-                        else:
-                            print("输入无效，请重新输入。")
+                        print("输入无效，请重新输入。")
                     if flag2 is False:
                         clear_screen()
                         continue
-                    else:
-                        with open(self.eula_path, "w", encoding="utf-8") as f:
-                            eula_txt = f"""eula_url: {self.eula_url}
+                    with open(self.eula_path, "w", encoding="utf-8") as f:
+                        eula_txt = f"""eula_url: {self.eula_url}
 license_url: {self.license_url}
 agreed: 
 no
@@ -496,10 +493,10 @@ eula_date:
 None
 
 """
-                            f.write(eula_txt)
-                        print("您已撤回同意")
-                        input("按Enter键退出程序...")
-                        exit(0)
+                        f.write(eula_txt)
+                    print("您已撤回同意")
+                    input("按Enter键退出程序...")
+                    exit(0)
                 elif cho == '2':
                     os.remove(self.config_path)
                     print("已重置默认路径")
@@ -526,12 +523,11 @@ None
         try:
             if url.isdigit():
                 return url
-            elif "www.qimao.com/shuku/" in url:
+            if "www.qimao.com/shuku/" in url:
                 return re.search(r"www.qimao.com/shuku/(\d+)", url).group(1)
-            elif "app-share.wtzw.com" in url:
+            if "app-share.wtzw.com" in url:
                 return re.search(r"article-detail/(\d+)", url).group(1)
-            else:
-                return None
+            return None
         except AttributeError:
             return None
 
@@ -566,12 +562,11 @@ None
                             print(yellow + "\n您取消了搜索，请重新输入。")
                             continue
                         break
-                    else:
-                        self.book_id = self.__deal_url(url)
-                        if not self.book_id:
-                            print(yellow + "无法识别的内容，请重新输入。")
-                            continue
-                        break
+                    self.book_id = self.__deal_url(url)
+                    if not self.book_id:
+                        print(yellow + "无法识别的内容，请重新输入。")
+                        continue
+                    break
                 except KeyboardInterrupt:
                     print(yellow + "由于4.0版本底层变更，指定起始章节不再能加速下载，程序仍会下载全部章节，只在合并时跳过不需要的章节。")
                     if self.mode == "epub":
@@ -586,11 +581,10 @@ None
                             if start_chapter_id == 'help':
                                 print("\n打开小说章节阅读界面，上方链接中第二串的数字即为章节id\n请输入您想要开始下载的章节的id\n")
                                 continue
-                            elif start_chapter_id.isdigit():
+                            if start_chapter_id.isdigit():
                                 self.start_id = start_chapter_id
                                 break
-                            else:
-                                print("无效的输入，请重新输入")
+                            print("无效的输入，请重新输入")
 
         # 选择编码
         while True:
@@ -605,10 +599,10 @@ None
             if txt_encoding_num == '1':
                 self.encoding = 'utf-8'
                 break
-            elif txt_encoding_num == '2':
+            if txt_encoding_num == '2':
                 self.encoding = 'gb2312'
                 break
-            elif txt_encoding_num == '3':
+            if txt_encoding_num == '3':
                 print("手动输入编码")
                 while True:
                     print("支持的编码：https://docs.python.org/3/library/codecs.html#standard-encodings")
@@ -621,8 +615,7 @@ None
                         continue
                     break
                 break
-            else:
-                print("输入无效，请重新输入。")
+            print("输入无效，请重新输入。")
         if self.mode != "epub":
             print(f"您选择的编码是：{self.encoding}")
 
@@ -639,7 +632,7 @@ None
                 self.path = self.__get_path(custom=True)
                 break
 
-            elif type_path.lower() == "no":
+            if type_path.lower() == "no":
                 if self.mode == "batch" or self.mode == "chapter":
                     print("您未选择自定义保存路径，请在获取完成后到默认路径下output文件夹寻找文件。")
                     print("(初始默认路径为程序所在文件夹，命令行为执行目录)")
@@ -650,9 +643,8 @@ None
                     self.path = self.__get_path(custom=False)
                 break
 
-            else:
-                print("输入无效，请重新输入。")
-                continue
+            print("输入无效，请重新输入。")
+            continue
 
     def __get_path(self, custom):
         if custom:
@@ -668,9 +660,8 @@ None
                 if not path:
                     print("您没有选择保存路径，请重新选择！")
                     continue
-                else:
-                    print("已选择保存路径")
-                    break
+                print("已选择保存路径")
+                break
             cho = input("是否使用此路径覆盖此模式默认保存路径（y/n(d)）？")
             if not cho or cho == "n":
                 pass
@@ -687,23 +678,18 @@ None
                         json.dump(config, c)
             root.destroy()
             return path
-        else:
-            # 检测是否有默认路径
-            if not os.path.exists(self.config_path):
-                if self.mode == "batch" or self.mode == "chapter":
-                    return "output"
-                else:
-                    return "."  # 默认路径为程序所在文件夹
-            else:
-                with open(self.config_path) as c:
-                    config = json.load(c)
-                if f"{self.mode}" in config["path"]:
-                    return config["path"][f"{self.mode}"]
-                else:
-                    if self.mode == "batch" or self.mode == "chapter":
-                        return "output"
-                    else:
-                        return "."  # 默认路径为程序所在文件夹
+        # 检测是否有默认路径
+        if not os.path.exists(self.config_path):
+            if self.mode == "batch" or self.mode == "chapter":
+                return "output"
+            return "."  # 默认路径为程序所在文件夹
+        with open(self.config_path) as c:
+            config = json.load(c)
+        if f"{self.mode}" in config["path"]:
+            return config["path"][f"{self.mode}"]
+        if self.mode == "batch" or self.mode == "chapter":
+            return "output"
+        return "."  # 默认路径为程序所在文件夹
 
     def __batch_ready(self):
         with open('urls.txt', encoding='utf-8') as f:
@@ -746,9 +732,8 @@ None
                 # 检测文件是否存在
                 if os.path.exists(txt_file_path):
                     break
-                else:
-                    print("文件不存在，请重新输入")
-                    continue
+                print("文件不存在，请重新输入")
+                continue
             update(txt_file_path, m_epub)
 
         def batch():
@@ -813,11 +798,10 @@ None
                                 upd_choice = input("这往往意味着文件已被修改，是否继续更新？(yes/no):")
                                 if upd_choice == "yes":
                                     break
-                                elif upd_choice == "no":
+                                if upd_choice == "no":
                                     print(red + "更新已取消")
                                     return
-                                else:
-                                    print("输入错误，请重新输入")
+                                print("输入错误，请重新输入")
                         else:
                             print(green + "hash校验通过！")
                     print(f"上次更新时间{last_update_time}")
@@ -843,11 +827,10 @@ None
             if update_mode == '1':
                 onefile()
                 return
-            elif update_mode == '2':
+            if update_mode == '2':
                 batch()
                 return
-            else:
-                print("无效的选择，请重新输入。")
+            print("无效的选择，请重新输入。")
 
     def __download(self):
         os.makedirs(self.path, exist_ok=True)

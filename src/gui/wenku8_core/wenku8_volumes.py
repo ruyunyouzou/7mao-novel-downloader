@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence
 
+from ..image_sniff import is_image_bytes as _sniff_is_image_bytes
+
 # 正文里插图 URL 的占位标记（wenku8_reader.fetch_chapter_text 写入）
 IMG_MARK_RE = re.compile(r"\[\[WENKU8IMG:([^\]]+)\]\]")
 
@@ -48,12 +50,7 @@ def extract_image_urls(text: str) -> List[str]:
 
 def is_image_bytes(raw: bytes) -> bool:
     """校验响应体是不是真实图片（拒绝 403/404 的 HTML 错误页）。"""
-    if not raw:
-        return False
-    return (raw.startswith(b"\xff\xd8\xff") or            # JPEG
-            raw.startswith(b"\x89PNG\r\n\x1a\n") or       # PNG
-            raw.startswith(b"GIF87a") or raw.startswith(b"GIF89a") or
-            (raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"))  # WebP
+    return _sniff_is_image_bytes(raw)
 
 
 def _image_session():

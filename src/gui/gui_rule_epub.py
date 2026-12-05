@@ -31,6 +31,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from typing import Any, Dict, List, Tuple
 
+from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 from .qimao_core import BookSource
 
 # 与 wenku8_core.wenku8_volumes.IMG_MARK_RE 完全一致的标记格式。
@@ -172,12 +173,7 @@ def _is_decor_img(src: str) -> bool:
 
 def _looks_like_image(data: bytes) -> bool:
     """只认常见图片魔数，避免把 XHTML/拦截页当封面写进缓存。"""
-    if not data:
-        return False
-    return (data.startswith(b"\xff\xd8\xff")
-            or data.startswith(b"\x89PNG\r\n\x1a\n")
-            or data[:6] in (b"GIF87a", b"GIF89a")
-            or (len(data) >= 12 and data[8:12] == b"WEBP"))
+    return _sniff_is_image_bytes(data)
 
 
 def _cover_ext(data: bytes) -> str:

@@ -25,6 +25,7 @@ try:
 except ImportError:  # 顶层模块兜底
     from qimao_core import BookSource  # type: ignore
 
+from ..image_sniff import is_image_bytes
 from . import chapterlog, restore, fontmap
 from .browser import BrowserFallback
 from .chapterlog import ShuffleParams
@@ -936,14 +937,7 @@ class BiliBookSource(BookSource):
     @staticmethod
     def _is_image_bytes(raw: bytes) -> bool:
         """校验图片魔数，拒绝把 403/404 的错误页当图片缓存。"""
-        return bool(
-            raw and (
-                raw.startswith(b"\xff\xd8\xff")
-                or raw.startswith(b"\x89PNG")
-                or raw[:6] in (b"GIF87a", b"GIF89a")
-                or (len(raw) >= 12 and raw[8:12] == b"WEBP")
-            )
-        )
+        return is_image_bytes(raw)
 
     def _prefetch_images(self, texts: List[str]) -> None:
         """预取阶段并发下载正文里的全部插图到缓存（对齐文库8的快路径）。

@@ -81,6 +81,7 @@ from urllib.parse import quote
 
 import requests
 
+from ..image_sniff import is_image_bytes as _sniff_is_image_bytes
 from .wenku8_auth import _store as _auth_store
 
 # App API 端点（Android 客户端接口，不走 www 网页域名）
@@ -177,17 +178,8 @@ def build_cover_url(aid: str) -> str:
 
 
 def _is_image_bytes(content: bytes) -> bool:
-    head = (content or b"")[:512].lower()
-    blocked = (b"<h1>welcome</h1>" in head or b"attention required" in head
-               or b"just a moment" in head or b"cf-error" in head)
-    if blocked:
-        return False
-    return (
-        content.startswith(b"\xff\xd8")                 # JPEG
-        or content.startswith(b"\x89PNG\r\n\x1a\n")     # PNG
-        or content.startswith(b"GIF8")                  # GIF
-        or (content[:4] == b"RIFF" and content[8:12] == b"WEBP")
-    )
+    """魔数校验 + 拒绝风控拦截页（该接口返回 HTML 的概率较高）。"""
+    return _sniff_is_image_bytes(content, reject_html=True)
 
 
 def fetch_cover_data(aid: str, session=None) -> bytes:

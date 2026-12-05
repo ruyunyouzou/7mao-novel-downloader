@@ -36,8 +36,7 @@ class RequestHandler:
                     # 确保加载的是字符串类型
                     if isinstance(cookie_data, str):
                         return cookie_data
-                    else:
-                        last_error = f"Cookie 文件 '{cookie_path}' 格式不正确"
+                    last_error = f"Cookie 文件 '{cookie_path}' 格式不正确"
             except FileNotFoundError:
                 pass # 文件不存在，继续生成
             except json.JSONDecodeError:

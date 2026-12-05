@@ -31,6 +31,7 @@ import threading
 import zipfile
 from typing import Callable, Optional, Tuple
 
+from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 from .logutil import log_error
 
 # ---------------------------------------------------------------- 常量
@@ -184,13 +185,7 @@ def is_hd_image(path: str) -> bool:
 
 def is_image_data(data: bytes) -> bool:
     """校验字节是否为常见图片格式（jpg/png/gif/webp）。"""
-    head = (data or b"")[:16]
-    return (
-        head.startswith(b"\xff\xd8")
-        or head.startswith(b"\x89PNG\r\n\x1a\n")
-        or head.startswith(b"GIF8")
-        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
-    )
+    return _sniff_is_image_bytes(data)
 
 
 def book_cover_bytes(book: dict) -> bytes:

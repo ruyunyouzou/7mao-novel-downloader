@@ -156,7 +156,7 @@ class BackgroundProvider:
 
     def create_widget(self, parent=None, dark: bool = True):
         """返回动态背景 widget（铺满内容区底层）；None 表示不使用动态背景。"""
-        return None
+        return
 
 
 class Plugin:
