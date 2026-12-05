@@ -7,9 +7,11 @@ from functools import lru_cache
 
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QFrame, QSizePolicy
+from PySide6.QtWidgets import (QApplication, QWidget, QHBoxLayout, QLabel,
+                               QPushButton, QFrame, QSizePolicy)
 
-from .style import BG_TOP, BORDER_LIGHT, TEXT_DIM, TEXT, ACCENT, ACCENT_HOVER, ACCENT_DARK, SUCCESS
+from .style import (BG_TOP, BG_CARD, BORDER, BORDER_LIGHT, TEXT_DIM, TEXT,
+                    ACCENT, ACCENT_DARK, SUCCESS)
 from .version import VERSION_LABEL
 from .i18n import tr, manager as i18n_manager
 
@@ -33,6 +35,23 @@ NATION_ICONS = (
     "mondstadt", "liyue", "inazuma", "sumeru",
     "fontaine", "natlan", "nodkrai", "snezhnaya",
 )
+
+
+def current_dark_theme() -> bool:
+    """读取当前深浅主题，供公共控件生成时取正确的对比色。
+
+    主窗口切换主题时会同步 QApplication 属性；构造早期还没属性时，
+    再从顶层窗口的 ``_dark_theme`` 回退，避免公共控件默认写成深色。
+    """
+    app = QApplication.instance()
+    if app is not None:
+        value = app.property("gui_dark_theme")
+        if value is not None:
+            return bool(value)
+        for w in app.topLevelWidgets():
+            if hasattr(w, "_dark_theme"):
+                return bool(getattr(w, "_dark_theme"))
+    return True
 
 
 def nation_icon(nation: str, color: str, size: int = 18) -> QIcon:
@@ -393,14 +412,14 @@ class Card(QFrame):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._dark = True
+        self._dark = current_dark_theme()
         self._apply_style()
 
     def _apply_style(self) -> None:
-        bg = "#242424" if self._dark else "#ffffff"
-        bd = "#2c2c2c" if self._dark else "#e5e5e5"
+        bg = BG_CARD if self._dark else "#ffffff"
+        bd = BORDER if self._dark else "#e5e5e5"
         self.setStyleSheet(f"""
-            QFrame {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 8px; }}
+            QFrame {{ background-color: {bg}; border: 1px solid {bd}; border-radius: 10px; }}
         """)
 
     def refresh_theme(self, dark: bool) -> None:
@@ -408,15 +427,25 @@ class Card(QFrame):
         self._apply_style()
 
 
-def section_title(text: str, nation: str = "", color: str = ACCENT) -> GroupTitleLabel:
-    """生成卡片内的分区标题（nation 非空时带原神国徽）。"""
-    label = GroupTitleLabel(text, nation, color, font_size=16)
-    label.setStyleSheet("font-size: 16px; font-weight: bold; padding: 4px 0;")
+def section_title(text: str, nation: str = "", color: str = "") -> GroupTitleLabel:
+    """生成卡片内的分区标题（nation 非空时带原神国徽）。
+
+    主题色在浅色主题下要自动加深，避免淡紫标题落在白底上发虚；
+    调用方显式传色时仍以调用方为准。
+    """
+    c = color or (ACCENT if current_dark_theme() else ACCENT_DARK)
+    label = GroupTitleLabel(text, nation, c, font_size=16)
+    # 必须带上 color：GroupTitleLabel.setStyleSheet 会转发给内部文字标签，
+    # 只写字号会把构造时设置的强调色覆盖掉，导致浅色主题标题发虚。
+    label.setStyleSheet(
+        f"color: {c}; font-size: 16px; font-weight: bold; padding: 4px 0;"
+        " background: transparent; border: none;")
     return label
 
 
 def hint_label(text: str) -> QLabel:
-    """生成弱化提示文字标签。"""
+    """生成弱化提示文字标签；浅色主题用更深的灰保证对比度。"""
     label = QLabel(text)
-    label.setStyleSheet("color: #9a9a9a; font-size: 12px;")
+    color = "#9a9a9a" if current_dark_theme() else "#666666"
+    label.setStyleSheet(f"color: {color}; font-size: 12px;")
     return label

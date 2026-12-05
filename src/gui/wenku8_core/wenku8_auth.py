@@ -42,6 +42,21 @@ _UA = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
 )
 
+# 数据层单例：DataStore() 构造需要初始化十来个 JSON 路径并建目录，
+# 而 Cookie / 域名 / 线路状态在搜索、目录、正文每个请求都会被读取。
+# 模块级复用一个实例；DataStore 类被测试替换时自动重建，保留可注入性。
+_STORE = None
+_STORE_CLASS = None
+
+
+def _store():
+    global _STORE, _STORE_CLASS
+    from gui.datastore import DataStore
+    if _STORE is None or _STORE_CLASS is not DataStore:
+        _STORE = DataStore()
+        _STORE_CLASS = DataStore
+    return _STORE
+
 
 def get_cookie() -> str:
     """读取文库8会话 Cookie：仅来自本机用户自己登录后的设置项。
@@ -50,8 +65,7 @@ def get_cookie() -> str:
     会话由账号密码登录或官网浏览器登录成功后写入，只保存在本机。
     """
     try:
-        from gui.datastore import DataStore
-        return str(DataStore().settings_get("wenku8_cookie", "") or "").strip()
+        return str(_store().settings_get("wenku8_cookie", "") or "").strip()
     except Exception:  # noqa: BLE001
         return ""
 
@@ -59,8 +73,7 @@ def get_cookie() -> str:
 def set_cookie(cookie: str) -> None:
     """保存文库8 Cookie（设置页调用）。"""
     try:
-        from gui.datastore import DataStore
-        DataStore().settings_set("wenku8_cookie", str(cookie or "").strip())
+        _store().settings_set("wenku8_cookie", str(cookie or "").strip())
     except Exception:  # noqa: BLE001
         pass
 
@@ -87,8 +100,7 @@ def get_base_url() -> str:
     两处自然指向同一域名；`get_active_base()` 仍以线路 active 为先，二者一致。
     """
     try:
-        from gui.datastore import DataStore
-        custom = str(DataStore().settings_get("wenku8_base_url", "") or "").strip()
+        custom = str(_store().settings_get("wenku8_base_url", "") or "").strip()
         if custom:
             return custom.rstrip("/")
     except Exception:  # noqa: BLE001
@@ -101,8 +113,7 @@ def get_base_url() -> str:
     except Exception:  # noqa: BLE001
         pass
     try:
-        from gui.datastore import DataStore
-        cached = str(DataStore().settings_get("wenku8_base_cached", "") or "").strip()
+        cached = str(_store().settings_get("wenku8_base_cached", "") or "").strip()
         if cached:
             return cached.rstrip("/")
     except Exception:  # noqa: BLE001
@@ -139,8 +150,7 @@ def probe_base_url(session=None, timeout: int = 8) -> str:
                         or "会员中心" in text or "恶魔高校" in text
                         or "书名" in text or "作者" in text):
                     try:
-                        from gui.datastore import DataStore
-                        DataStore().settings_set("wenku8_base_cached", base)
+                        _store().settings_set("wenku8_base_cached", base)
                     except Exception:  # noqa: BLE001
                         pass
                     return base
@@ -330,8 +340,7 @@ def get_lines_state() -> dict:
     """读取线路管理状态；损坏/缺失时回退默认并落盘规范化。"""
     import json
     try:
-        from gui.datastore import DataStore
-        raw = str(DataStore().settings_get(_LINES_KEY, "") or "").strip()
+        raw = str(_store().settings_get(_LINES_KEY, "") or "").strip()
         data = json.loads(raw) if raw else {}
         if not isinstance(data, dict) or not isinstance(data.get("lines"), list):
             raise ValueError("bad lines state")
@@ -363,8 +372,7 @@ def get_lines_state() -> dict:
 def save_lines_state(data: dict) -> None:
     import json
     try:
-        from gui.datastore import DataStore
-        DataStore().settings_set(_LINES_KEY, json.dumps(data, ensure_ascii=False))
+        _store().settings_set(_LINES_KEY, json.dumps(data, ensure_ascii=False))
     except Exception:  # noqa: BLE001
         pass
 
@@ -402,8 +410,7 @@ def set_active_base(base: str, sync_cookie: bool = True) -> str:
     save_lines_state(state)
     # 同步旧快捷设置，使 get_base_url()/make_session() 立即生效
     try:
-        from gui.datastore import DataStore
-        DataStore().settings_set("wenku8_base_url", base)
+        _store().settings_set("wenku8_base_url", base)
     except Exception:  # noqa: BLE001
         pass
     # 把该线路 Cookie 同步为当前生效 Cookie（无则清空，回退内置）
@@ -465,8 +472,7 @@ def remove_line(base: str) -> bool:
         inherited_cookie = str((fallback or {}).get("cookie", "") or "")
         set_cookie(inherited_cookie)
         try:
-            from gui.datastore import DataStore
-            DataStore().settings_set("wenku8_base_url", new_active)
+                _store().settings_set("wenku8_base_url", new_active)
         except Exception:  # noqa: BLE001
             pass
     save_lines_state(state)

@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from .wenku8_auth import get_base_url, make_session
+from .wenku8_auth import get_base_url, make_session, _store as _auth_store
 from .wenku8_match import matches as _matches, relevance as _relevance
 from .wenku8_reader import _decode
 
@@ -382,8 +382,7 @@ def search_wenku8(keyword: str, session=None, max_pages: int = 8,
     #    （中继若也失效，_post 内部已有快速故障转移，不会长时间阻塞）。
     app_hits: List[dict] = []
     try:
-        from gui.datastore import DataStore
-        has_relay = bool(str(DataStore().settings_get("wenku8_api_relay", "") or "").strip())
+        has_relay = bool(str(_auth_store().settings_get("wenku8_api_relay", "") or "").strip())
     except Exception:  # noqa: BLE001
         has_relay = False
     if has_relay:
@@ -443,10 +442,8 @@ def search_wenku8(keyword: str, session=None, max_pages: int = 8,
         # 无论是否命中，索引过期都异步重建（只在首屏触发，避免翻页重复）。
         if page == 1:
             try:
-                from gui.datastore import DataStore
-
                 cookie = str(
-                    DataStore().settings_get("wenku8_cookie", "") or ""
+                    _auth_store().settings_get("wenku8_cookie", "") or ""
                 ).strip()
                 ensure_index_async(base=base, cookie=cookie)
             except Exception:  # noqa: BLE001

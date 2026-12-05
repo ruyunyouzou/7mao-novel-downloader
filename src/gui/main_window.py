@@ -1588,8 +1588,16 @@ class MainWindow(QMainWindow):
         """
         key = str(self.store.settings_get("accent_color", "purple") or "purple")
         color = accent_color(key)
+        # 浅色主题的图标/标题文字用同色系深色，避免在白底上发虚；
+        # 进度条、按钮底色仍用纯色主色，保持鲜亮。
+        from .style import ACCENT_PALETTES
+        palette = ACCENT_PALETTES.get(key) or ACCENT_PALETTES["purple"]
+        ink_color = color if self._dark_theme else palette[2]
         if hasattr(self, "tabs") and hasattr(self.tabs, "set_accent"):
             self.tabs.set_accent(color)
+        # 搜索结果卡片的 hover 边框与元信息文字也要跟随强调色
+        if hasattr(self, "card_list") and hasattr(self.card_list, "set_accent"):
+            self.card_list.set_accent(color, ink_color)
         # 书架工具栏国徽图标跟随主题色
         if getattr(self, "shelf_view", None) and hasattr(self.shelf_view, "_apply_nation_icons"):
             try:
@@ -1603,7 +1611,7 @@ class MainWindow(QMainWindow):
                 try:
                     if getattr(title, "_nation_fixed_color", False):
                         continue
-                    title.set_icon_color(color)
+                    title.set_icon_color(ink_color)
                 except Exception:  # noqa: BLE001
                     pass
             # 所有功能按钮/标签的国徽图标跟随主题色
@@ -1617,7 +1625,7 @@ class MainWindow(QMainWindow):
                     # accent 按钮是主题色底，图标用深色才看得清
                     from PySide6.QtWidgets import QAbstractButton
                     icon_color = ("#1a1a1a" if isinstance(w, QAbstractButton)
-                                  and w.property("accent") == "true" else color)
+                                  and w.property("accent") == "true" else ink_color)
                     sz = getattr(w, "_nation_size", 16)
                     if isinstance(w, QLabel):
                         w.setPixmap(nation_icon(nation, icon_color, sz).pixmap(sz, sz))
@@ -1631,7 +1639,7 @@ class MainWindow(QMainWindow):
             if hasattr(self, attr):
                 try:
                     w = getattr(self, attr)
-                    w.setStyleSheet(f"color: {color};")
+                    w.setStyleSheet(f"color: {ink_color};")
                 except Exception:  # noqa: BLE001
                     pass
         # 任务队列卡片的高亮进度条跟随主题色 / 深浅主题
@@ -1843,6 +1851,12 @@ class MainWindow(QMainWindow):
                 在自身初始化时配色，只需跑剩下的轻量动作，避免重复全量刷新。
         """
         self._dark_theme = dark
+        # 公共控件（Card / section_title / hint_label 等）在构造期就要拿到权威主题，
+        # 不必等到各自 refresh_theme，避免主题切换瞬间出现深浅混搭。
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None:
+            app.setProperty("gui_dark_theme", dark)
         if full:
             # 用统一合成入口，保证切主题后背景样式仍然保留
             self._apply_stylesheet()

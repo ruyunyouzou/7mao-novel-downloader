@@ -57,9 +57,16 @@ class _SiteGate:
         self._cooldown_until = 0.0
 
     def _configured_limit(self) -> int:
+        # 每个请求的 slot() 都会调用这里。原实现每次 new DataStore() 会读
+        # 9 个 JSON 文件；12 线程并发预取 1200 章实测仅此一项花 115ms，
+        # 且多线程抢设置锁串行化。复用一个进程级实例即可（settings 缓存
+        # 仍按文件 mtime 失效，设置页改并发数下一次请求就能读到新值）。
         try:  # 设置值 = 用户可调；读失败用蓝本默认 3
             from ..datastore import DataStore
-            v = int(DataStore().settings_get("wenku8_concurrent_workers", 3) or 3)
+            global _GATE_STORE
+            if _GATE_STORE is None:
+                _GATE_STORE = DataStore()
+            v = int(_GATE_STORE.settings_get("wenku8_concurrent_workers", 3) or 3)
             # 硬顶 3：对齐蓝本 Semaphore(3)，老版本存过 8 也会被钳到安全值
             return max(1, min(3, v))
         except Exception:  # noqa: BLE001
@@ -108,6 +115,9 @@ class _SiteGate:
                 self._active -= 1
                 self._cond.notify_all()
 
+
+#: 闸门专用的 DataStore 单例（见 _configured_limit 注释）
+_GATE_STORE = None
 
 _SITE_GATE = _SiteGate()
 

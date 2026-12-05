@@ -120,6 +120,9 @@ class BookCard(QFrame):
         self._loader: Optional[CoverLoader] = None
         self._cover_img: Optional[QImage] = None
         self._dark = True
+        # 强调色由主窗口统一下发，避免书卡沿用默认紫造成换色后色系漂移
+        self._accent = ACCENT
+        self._accent_ink = ACCENT_DARK
         self.setObjectName("bookCard")
         self._apply_style()
         self.setCursor(Qt.PointingHandCursor)
@@ -131,7 +134,7 @@ class BookCard(QFrame):
         # 玻璃质感（ui_glass 开关）：开启时卡片同色相半透明 + 柔光边 + 大圆角；
         # 关闭时恢复原实心卡片。hover 始终用原强调色（主题色圆点/重染逻辑不变）。
         from .style import glass_effect_enabled, GLASS_SURFACE, GLASS_RADIUS
-        hover = ACCENT if self._dark else ACCENT_DARK
+        hover = self._accent if self._dark else self._accent_ink
         if glass_effect_enabled():
             surface = GLASS_SURFACE[bool(self._dark)]
             bg, bd, radius = surface["page"], surface["edge"], GLASS_RADIUS
@@ -145,13 +148,19 @@ class BookCard(QFrame):
             QFrame#bookCard:hover {{ border: 1px solid {hover}; }}
         """)
 
+    def set_accent(self, color: str, ink: str = "") -> None:
+        """接收主窗口统一强调色；ink 是浅色主题下用于文字的深色版本。"""
+        self._accent = color or ACCENT
+        self._accent_ink = ink or ACCENT_DARK
+        self.refresh_theme(self._dark)
+
     def refresh_theme(self, dark: bool) -> None:
         self._dark = dark
         self._apply_style()
         self._placeholder_cover()
         # 文字颜色也需跟随主题：深色主题的浅灰/淡紫在白底上不可读
         title_c = TEXT if dark else "#2a2a2a"
-        meta_c = ACCENT if dark else "#7E6AA6"
+        meta_c = self._accent if dark else self._accent_ink
         dim_c = TEXT_DIM if dark else "#666666"
         score_c = WARN if dark else "#e65100"
         if getattr(self, "title_label", None):
@@ -206,7 +215,7 @@ class BookCard(QFrame):
             f"{status} · {self.book.get('words_num', '—')} · {self.book.get('author', '')}"
         )
         self.meta_label.setStyleSheet(
-            f"color: {ACCENT if self._dark else '#7E6AA6'}; font-size: 11px;")
+            f"color: {self._accent if self._dark else self._accent_ink}; font-size: 11px;")
         info.addWidget(self.meta_label)
 
         # 标签
@@ -382,6 +391,8 @@ class BookCardList(QListWidget):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setMouseTracking(True)
         self._dark_theme = True
+        self._accent = ACCENT
+        self._accent_ink = ACCENT_DARK
         self._apply_scrollbar_style()
         self.setStyleSheet(self._base_style() + self._scrollbar_css())
         self.itemClicked.connect(self._on_item_clicked)
@@ -441,6 +452,7 @@ class BookCardList(QListWidget):
             # 主题，否则新卡片文字/底色会残留深色（主题切换只刷新已有卡片）。
             if not self._dark_theme:
                 card.refresh_theme(False)
+            card.set_accent(self._accent, self._accent_ink)
             card.clicked.connect(lambda b: self.book_selected.emit(b))
             self.addItem(item)
             self.setItemWidget(item, card)
@@ -459,6 +471,15 @@ class BookCardList(QListWidget):
             card = self.itemWidget(item)
             if isinstance(card, BookCard):
                 card.dispose()
+
+    def set_accent(self, color: str, ink: str = "") -> None:
+        """统一刷新列表与所有复用卡片的强调色。"""
+        self._accent = color or ACCENT
+        self._accent_ink = ink or ACCENT_DARK
+        for i in range(self.count()):
+            card = self.itemWidget(self.item(i))
+            if isinstance(card, BookCard):
+                card.set_accent(self._accent, self._accent_ink)
 
     def refresh_theme(self, dark: bool) -> None:
         self._dark_theme = bool(dark)

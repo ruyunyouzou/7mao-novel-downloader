@@ -114,6 +114,88 @@ def test_calibre_and_stats_use_main_window_dark(qapp):
         mw.deleteLater()
 
 
+def test_nav_pages_use_transparent_root(qapp):
+    """页面根容器必须透出 #appStack 主题底色，不能回退系统浅色调色板。"""
+    from gui.side_nav import SideNavWidget
+    from gui.style import LIGHT_QSS, QSS
+
+    nav = SideNavWidget()
+    page = QWidget()
+    try:
+        nav.addTab(page, "🔍  测试页")
+        assert page.property("appPage") is True
+        # 深浅两套 QSS 都要有这条规则，主题切换后不能只修一半
+        assert '*[appPage="true"]' in QSS
+        assert '*[appPage="true"]' in LIGHT_QSS
+    finally:
+        page.deleteLater()
+        nav.close()
+        nav.deleteLater()
+
+
+def test_light_accent_rules_follow_selected_palette(qapp):
+    """浅色 QSS 的强调用色不能再写死默认紫，换主题色时必须整体跟随。"""
+    from gui.style import LIGHT_QSS, recolor_accent
+
+    css = recolor_accent(LIGHT_QSS, "cyan")
+    assert "#00838F" in css, "浅色主题深色强调没有跟随所选调色板"
+    assert "#7E6AA6" not in css, "浅色 QSS 仍残留写死的默认强调色"
+
+
+def test_shared_hint_color_follows_theme(qapp):
+    from gui.widgets import hint_label, section_title
+
+    app = QApplication.instance()
+    old = app.property("gui_dark_theme")
+    try:
+        app.setProperty("gui_dark_theme", False)
+        hint = hint_label("浅色提示")
+        title = section_title("浅色标题")
+        assert "#666666" in hint.styleSheet()
+        title_css = title._text_label.styleSheet()
+        assert "#00838F" in title_css or "#7E6AA6" in title_css
+
+        app.setProperty("gui_dark_theme", True)
+        hint = hint_label("深色提示")
+        assert "#9a9a9a" in hint.styleSheet()
+    finally:
+        if old is None:
+            app.setProperty("gui_dark_theme", None)
+        else:
+            app.setProperty("gui_dark_theme", old)
+
+
+def test_book_cards_follow_selected_accent(qapp):
+    """搜索卡片 hover 与元信息文字不能再写死默认紫。"""
+    from gui.book_card import BookCard
+
+    card = BookCard({"title": "换色测试", "author": "测试"})
+    try:
+        card.refresh_theme(False)
+        card.set_accent("#26C6DA", "#00838F")
+        assert "#00838F" in card.styleSheet()
+        assert "#00838F" in card.meta_label.styleSheet()
+        card.refresh_theme(True)
+        assert "#26C6DA" in card.styleSheet()
+        assert "#26C6DA" in card.meta_label.styleSheet()
+    finally:
+        card.deleteLater()
+
+
+def test_nav_indicator_follows_selected_accent(qapp):
+    """浅色主题导航指示条此前写死默认紫，换色后会与按钮漂色。"""
+    from gui.side_nav import SideNavWidget
+
+    nav = SideNavWidget()
+    try:
+        nav.set_accent("#00838F")
+        nav.refresh_theme(False)
+        assert "#00838F" in nav._indicator.styleSheet()
+    finally:
+        nav.close()
+        nav.deleteLater()
+
+
 def test_parse_notes_unescapes_literal_newlines():
     from gui.views.changelog_view import parse_notes
 

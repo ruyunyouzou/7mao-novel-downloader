@@ -57,7 +57,7 @@ def modern_scrollbar_qss(dark: bool = True) -> str:
     else:
         handle = "rgba(0,0,0,0.18)"
         handle_hover = "rgba(0,0,0,0.32)"
-        handle_press = "#7E6AA6"
+        handle_press = ACCENT_DARK
         track = "rgba(0,0,0,0.03)"
     return f"""
 /* ============ 滚动条（现代细条） ============ */
@@ -223,6 +223,8 @@ QStackedWidget#appStack {{ background-color: {BG}; }}
 /* 滚动区视口与其内容容器透明，避免回退到系统调色板的白色，透出内容区背景。
    实体控件（Card/按钮/输入框等）都在更深层子树，不命中这两级选择器。 */
 QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{ background-color: transparent; }}
+/* 导航页根容器统一透明：裸 QWidget 默认拿系统 #efefef，深色主题会割裂 */
+*[appPage="true"] {{ background: transparent; border: none; }}
 QToolTip {{
     background-color: {BG_CARD};
     color: {TEXT};
@@ -535,6 +537,8 @@ QStackedWidget#appStack {{ background-color: #f7f7f8; }}
 /* 滚动区视口与其内容容器透明，避免回退到系统调色板的白色，透出内容区背景。
    实体控件（Card/按钮/输入框等）都在更深层子树，不命中这两级选择器。 */
 QScrollArea > QWidget, QScrollArea > QWidget > QWidget {{ background-color: transparent; }}
+/* 导航页根容器统一透明，避免浅色主题下比内容区底色更白 */
+*[appPage="true"] {{ background: transparent; border: none; }}
 QMenuBar {{ background-color: #ffffff; color: #555; border-bottom: 1px solid #e0e0e0; padding: 4px 8px; }}
 QMenuBar::item {{ padding: 5px 12px; border-radius: 6px; }}
 QMenuBar::item:selected {{ background: #eee; }}
@@ -545,17 +549,17 @@ QTabWidget::pane {{ border: none; background: #f7f7f8; margin-top: 6px; }}
 QTabWidget::tab-bar {{ alignment: left; left: 12px; }}
 QTabBar::tab {{ background: transparent; color: #666; padding: 11px 20px; margin-right: 4px;
                  border: none; border-bottom: 2px solid transparent; font-size: 14px; min-width: 70px; }}
-QTabBar::tab:selected {{ color: #7E6AA6; border-bottom: 2px solid #7E6AA6; font-weight: bold; }}
+QTabBar::tab:selected {{ color: {ACCENT_DARK}; border-bottom: 2px solid {ACCENT_DARK}; font-weight: bold; }}
 QTabBar::tab:hover {{ background: #eee; border-radius: 8px; }}
 QLineEdit {{ background: #fff; border: 1px solid #d5d5d5; border-radius: 8px; padding: 7px 12px; }}
-QLineEdit:focus {{ border: 1px solid #7E6AA6; }}
+QLineEdit:focus {{ border: 1px solid {ACCENT_DARK}; }}
 QPushButton {{ background: #fff; color: #333; border: 1px solid #d5d5d5; border-radius: 8px; padding: 7px 16px; }}
 QPushButton:hover {{ background: #f0f0f0; }}
-QPushButton[accent="true"] {{ background: #7E6AA6; color: #fff; border: none; font-weight: bold; }}
+QPushButton[accent="true"] {{ background: {ACCENT_DARK}; color: #fff; border: none; font-weight: bold; }}
 QPushButton[accent="true"]:hover {{ background: #6d5a94; }}
 QPushButton#searchToolTab {{ background: #fff; color: #888; border: 1px solid #d5d5d5; border-radius: 8px; padding: 6px 14px; font-weight: bold; }}
-QPushButton#searchToolTab:hover {{ border-color: #7E6AA6; color: #555; }}
-QPushButton#searchToolTab:checked {{ background: #7E6AA6; color: #fff; border: none; }}
+QPushButton#searchToolTab:hover {{ border-color: {ACCENT_DARK}; color: #555; }}
+QPushButton#searchToolTab:checked {{ background: {ACCENT_DARK}; color: #fff; border: none; }}
 QComboBox, QSpinBox {{ background: #fff; border: 1px solid #d5d5d5; border-radius: 8px; padding: 6px 12px; }}
 QTableWidget {{ background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
                 gridline-color: #eee; selection-background-color: #d9c9f0; }}
@@ -564,12 +568,12 @@ QHeaderView::section {{ background: #fafafa; color: #555; border: none;
                        border-bottom: 1px solid #ddd; padding: 9px 8px; }}
 QTextEdit {{ background: #fff; border: 1px solid #e0e0e0; border-radius: 8px; padding: 14px; }}
 QProgressBar {{ background: #e8e8e8; border: 1px solid #ddd; border-radius: 8px; height: 10px; }}
-QProgressBar::chunk {{ background: #7E6AA6; border-radius: 7px; }}
+QProgressBar::chunk {{ background: {ACCENT_DARK}; border-radius: 7px; }}
 QLabel {{ color: #2a2a2a; background: transparent; }}
 QStatusBar {{ background: #fff; border-top: 1px solid #e0e0e0; color: #666; padding: 4px 10px; }}
 QFrame {{ background: #fff; border: 1px solid #e5e5e5; border-radius: 8px; }}
 QFrame#shelfGroupCard {{ background: #fafafa; border: 1px solid #e0e0e0; border-radius: 10px; }}
-QLabel#shelfGroupTitle {{ color: #7E6AA6; font-weight: bold; font-size: 13px; }}
+QLabel#shelfGroupTitle {{ color: {ACCENT_DARK}; font-weight: bold; font-size: 13px; }}
 QPushButton#shelfDanger {{ color: #c0392b; border-color: #e0b0b0; }}
 QPushButton#queueDanger {{ color: #c0392b; border-color: #e0b0b0; }}
 QPushButton#queueDanger:hover {{ background: #fdecea; border-color: #c0392b; }}
@@ -587,8 +591,8 @@ QFrame#queueTaskCard, QFrame#histTaskCard {{
 }}
 QFrame#queueTaskCard:hover, QFrame#histTaskCard:hover {{ border-color: #b9a3d8; }}
 QFrame#queueTaskCard[selected="true"], QFrame#histTaskCard[selected="true"] {{
-    border-color: #7E6AA6;
-    background-color: #f3eefb;
+    border-color: {ACCENT_DARK};
+    background-color: #f7f7f8;
 }}
 QLabel#queueCover, QLabel#histCover {{
     background: qlineargradient(spread:pad, x1:0, y1:0, x2:1, y2:1,
@@ -605,19 +609,19 @@ QFrame#queueCardLine, QFrame#histCardLine {{ background-color: #ececec; }}
 /* 分卷导出：可收缩逐卷进度区（浅色） */
 QPushButton#queueVolToggle {{
     background: transparent; border: none; border-top: 1px dashed #e0e0e0;
-    color: #7E6AA6; font-size: 11px; padding: 6px 2px 2px 2px; text-align: center;
+    color: {ACCENT_DARK}; font-size: 11px; padding: 6px 2px 2px 2px; text-align: center;
 }}
 QPushButton#queueVolToggle:hover {{ color: #5f4d82; }}
 QWidget#queueVolArea {{ background: transparent; }}
 QLabel#queueVolSummary {{ color: #666; font-size: 11px; padding: 2px 0; }}
 QLabel#queueVolIdx {{
-    border-radius: 5px; background: #f0ebf8; color: #7E6AA6;
+    border-radius: 5px; background: #f7f7f8; color: {ACCENT_DARK};
     font-size: 11px; font-weight: bold;
 }}
 QLabel#queueVolIdx[volState="done"] {{ background: #e8f5e9; color: #4e9c52; }}
 QLabel#queueVolIdx[volState="failed"] {{ background: #fdecea; color: #c0392b; }}
 QLabel#queueVolName {{ color: #444; font-size: 11px; }}
-QLabel#queueVolPct {{ color: #7E6AA6; font-size: 11px; font-weight: bold; }}
+QLabel#queueVolPct {{ color: {ACCENT_DARK}; font-size: 11px; font-weight: bold; }}
 QLabel#queueVolState {{ color: #888; font-size: 10px; }}
 QLabel#queueVolPct[volState="done"], QLabel#queueVolState[volState="done"] {{ color: #4e9c52; }}
 QLabel#queueVolPct[volState="failed"], QLabel#queueVolState[volState="failed"] {{ color: #c0392b; }}
@@ -625,17 +629,17 @@ QLabel#queueVolIdx[volState="waiting"], QLabel#queueVolPct[volState="waiting"],
 QLabel#queueVolState[volState="waiting"] {{ color: #aaa; }}
 /* 方案A：分卷实时摘要标签（浅色） */
 QLabel#queueVolLive {{
-    color: #7E6AA6; font-size: 11px; font-weight: bold;
-    background: #f6f2fc; border-left: 3px solid #7E6AA6;
+    color: {ACCENT_DARK}; font-size: 11px; font-weight: bold;
+    background: #f7f7f8; border-left: 3px solid {ACCENT_DARK};
     border-radius: 4px; padding: 5px 9px; margin-top: 2px;
 }}
 /* 方案B：队列底部常驻分卷进度总览面板（浅色） */
 QFrame#queueVolPanel {{
-    background: #f6f2fc; border: 1px solid #e0d6f0; border-radius: 8px;
+    background: #f7f7f8; border: 1px solid #e0e0e0; border-radius: 8px;
 }}
-QLabel#queueVolPanelTitle {{ color: #7E6AA6; font-size: 11px; font-weight: bold; }}
+QLabel#queueVolPanelTitle {{ color: {ACCENT_DARK}; font-size: 11px; font-weight: bold; }}
 QLabel#queueVolPanelName {{ color: #444; font-size: 10px; max-width: 120px; }}
-QLabel#queueVolPanelPct {{ color: #7E6AA6; font-size: 10px; font-weight: bold; min-width: 34px; }}
+QLabel#queueVolPanelPct {{ color: {ACCENT_DARK}; font-size: 10px; font-weight: bold; min-width: 34px; }}
 QLabel#queueVolPanelPct[volState="done"] {{ color: #4e9c52; }}
 QLabel#queueVolPanelPct[volState="waiting"] {{ color: #aaa; }}
 QLabel#queueVolPanelPct[volState="failed"] {{ color: #c0392b; }}

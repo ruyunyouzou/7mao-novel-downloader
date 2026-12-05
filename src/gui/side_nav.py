@@ -650,6 +650,11 @@ class SideNavWidget(QWidget):
         btn.clicked.connect(_on_click)
         self._buttons.append(btn)
         self.nav_layout.addWidget(btn)
+        # 页面根容器统一打标记，由全局 QSS 置为透明。裸 QWidget 默认会拿系统
+        # 浅色调色板（#efefef），深色主题下就会出现「工具栏深色、内容区白底」。
+        # 用属性而不是覆盖 objectName，避免碰各页自己的样式选择器。
+        if widget is not None:
+            widget.setProperty("appPage", True)
         self._stack.addWidget(widget)
         if index == 0:
             btn.set_active(True)
@@ -1018,11 +1023,29 @@ class SideNavWidget(QWidget):
 
     def refresh_theme(self, dark: bool) -> None:
         self._dark_theme = dark
+        # 背景层显式跟随主题调色板；页面根容器则由 addTab 打上的 appPage 属性
+        # 交给全局 QSS 置为透明，透出 #appStack 的主题底色。裸 QWidget 默认拿
+        # 系统浅色调色板（#efefef），深色下就是「工具栏深色、结果区白底」的根因。
+        from PySide6.QtGui import QPalette, QColor
+        bg = "#181818" if dark else "#f7f7f8"
+        for w in (getattr(self, "_backdrop_host", None),
+                  getattr(self, "_placeholder", None)):
+            if w is None:
+                continue
+            pal = w.palette()
+            pal.setColor(QPalette.Window, QColor(bg))
+            w.setPalette(pal)
+        # 防御：插件页或后续直接插入 stack 的页面也补上标记
+        for i in range(self._stack.count()):
+            page = self._stack.widget(i)
+            if page is not None and page.property("appPage") is not True:
+                page.setProperty("appPage", True)
         for btn in self._buttons:
             btn.refresh_theme(dark)
         self._sync_section_headers()
         if hasattr(self, "_indicator"):
-            accent = getattr(self, "_accent_color", ACCENT if dark else "#7E6AA6")
+            # 指示条直接跟随当前强调色；此前浅色主题写死默认紫，换主题色后会漂色
+            accent = getattr(self, "_accent_color", ACCENT)
             self._indicator.setStyleSheet(
                 f"background-color: {accent}; border-radius: 2px; border: none;")
         if dark:

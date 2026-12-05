@@ -383,7 +383,7 @@ class Wenku8BookSource(BookSource):
         urls = [u for u in extract_image_urls(text) if u not in self._image_cache]
         if not urls:
             return
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import ThreadPoolExecutor, as_completed
         import time as _time
         pending = list(urls)
         for rnd in range(max(1, int(rounds))):
@@ -391,7 +391,9 @@ class Wenku8BookSource(BookSource):
                 break
             with ThreadPoolExecutor(max_workers=min(8, len(pending))) as pool:
                 fmap = {pool.submit(download_image, u): u for u in pending}
-                for fut, u in fmap.items():
+                # as_completed：慢图不阻塞已完成的图入库（与 _download_all_images 一致）
+                for fut in as_completed(fmap):
+                    u = fmap[fut]
                     try:
                         data = fut.result()
                     except Exception:  # noqa: BLE001

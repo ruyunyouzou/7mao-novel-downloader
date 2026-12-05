@@ -82,6 +82,8 @@ from urllib.parse import quote
 
 import requests
 
+from .wenku8_auth import _store as _auth_store
+
 # App API 端点（Android 客户端接口，不走 www 网页域名）
 APP_API_URL = "http://app.wenku8.com/android.php"
 # 官方端点已对第三方直连做 Cloudflare 拦截（返回 42 字节 <h1>Welcome</h1>）。
@@ -266,8 +268,7 @@ def get_api_endpoints() -> List[str]:
     """
     custom: List[str] = []
     try:
-        from gui.datastore import DataStore
-        store = DataStore()
+        store = _auth_store()
         single = str(store.settings_get(_RELAY_SETTING_KEY, "") or "").strip()
         if single:
             custom.append(single)

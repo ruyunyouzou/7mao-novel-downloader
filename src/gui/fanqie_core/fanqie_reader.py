@@ -231,8 +231,38 @@ def _initial_state(page: str) -> dict:
 _PAGE_FETCH_BUDGET = 24.0
 
 
+_PAGE_CACHE_TTL = 10.0          # 同一 URL 10 秒内复用（覆盖一次下载的详情+目录+封面）
+_PAGE_CACHE: dict = {}          # url -> (monotonic, html)
+_PAGE_CACHE_LOCK = __import__("threading").Lock()
+
+
+def _cached_page(url: str, retries: int, timeout: int) -> str:
+    """带短 TTL 的 fetch_page 包装：合并同一次下载里对同一书页的重复请求。
+
+    番茄下载一本书会分别抓 `/page/{id}` 三次（封面 L277、详情 L364、目录
+    L433），每次都是 24s 预算的页面请求。这里仅在成功拿到页面后缓存 10 秒：
+    同一轮下载三次合并为一次；10 秒后自动失效，不影响追更目录刷新。
+    失败不缓存，重试语义完全不变。
+    """
+    now = _time.monotonic()
+    with _PAGE_CACHE_LOCK:
+        hit = _PAGE_CACHE.get(url)
+        if hit and now - hit[0] < _PAGE_CACHE_TTL:
+            return hit[1]
+    html = _fetch_page_uncached(url, retries=retries, timeout=timeout)
+    if html and INITIAL_STATE_MARKER in html:
+        with _PAGE_CACHE_LOCK:
+            _PAGE_CACHE[url] = (now, html)
+    return html
+
+
 def fetch_page(url: str, retries: int = 4, timeout: int = 8) -> str:
-    """请求番茄页面，确保拿到含 __INITIAL_STATE__ 的正常页面。
+    """请求番茄页面（带 10 秒同 URL 缓存，见 _cached_page）。"""
+    return _cached_page(url, retries, timeout)
+
+
+def _fetch_page_uncached(url: str, retries: int = 4, timeout: int = 8) -> str:
+    """真正发请求的页面抓取，保证拿到含 __INITIAL_STATE__ 的正常页面。
 
     番茄会对可疑请求返回验证/拦截页（HTML 里没有 __INITIAL_STATE__），
     这正是"读者页缺少数据"报错的来源。这里更换 User-Agent、带完整浏览器头
