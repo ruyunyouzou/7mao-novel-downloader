@@ -25,7 +25,7 @@ try:
 except ImportError:  # 顶层模块兜底
     from qimao_core import BookSource  # type: ignore
 
-from ..user_agents import BILI_UA_POOL
+from ..user_agents import BILI_ANDROID_UA, BILI_UA_POOL, DESKTOP_CHROME_124
 from ..image_sniff import is_image_bytes
 from . import chapterlog, restore, fontmap
 from .browser import BrowserFallback
@@ -50,8 +50,7 @@ _CANDIDATE_HOSTS = frozenset(urlsplit(s).netloc for s in _SITE_CANDIDATES)
 # 预约式限流器的 gap 自适应——宽松环境多请求并行重叠，严格环境由 gap 收口。
 # 保留常量便于测试注入 / 后续按实机反馈微调。
 _TEXT_WORKERS = 8
-_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-       "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+_UA = BILI_ANDROID_UA
 # 借鉴番茄内核的 UA 轮换：并发预取时每线程用不同 UA 错开，降低被识别为
 # 脚本的概率；同时每线程持有独立 Session 复用 TCP 连接（番茄 threading.local
 # 方案）。仅用于并发预取的工作线程，主流程仍用调用方传入的 session。
@@ -1002,9 +1001,7 @@ class BiliBookSource(BookSource):
         strategies = (
             {"Referer": self.base_url + "/"},
             {"Referer": None},  # None → 显式删除，真正去掉 Referer
-            {"User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                            "AppleWebKit/537.36 (KHTML, like Gecko) "
-                            "Chrome/124.0.0.0 Safari/537.36")},
+            {"User-Agent": DESKTOP_CHROME_124},
             {"Referer": url.rsplit("/", 1)[0] + "/"},
         )
         for attempt in range(attempts):

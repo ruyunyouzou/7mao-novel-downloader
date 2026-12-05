@@ -27,6 +27,8 @@ from urllib.parse import quote, urljoin, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from ..user_agents import BILI_ANDROID_UA
+
 # 候选域名：.net 实测可达；.com 常超时；linovelib 301 跳转到可用站点。
 _SEARCH_URLS = (
     "https://www.bilinovel.net/search.html",
@@ -35,8 +37,7 @@ _SEARCH_URLS = (
 )
 _SEARCH_URL = _SEARCH_URLS[0]  # 兼容旧代码对该常量的引用
 _NOVEL_RE = re.compile(r"/novel/(\d+)\.html")
-_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-       "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+_UA = BILI_ANDROID_UA
 
 # 搜索结果标题里，站点会把命中的关键词用 <em>/<b>/<span> 高亮标签包起来。
 # BeautifulSoup 的 get_text(" ", strip=True) 会在每个高亮片段之间插入空格，

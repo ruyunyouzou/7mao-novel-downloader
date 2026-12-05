@@ -31,6 +31,7 @@ import threading
 import zipfile
 from typing import Callable, Optional, Tuple
 
+from .user_agents import DESKTOP_CHROME_UA
 from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 from .logutil import log_error
 
@@ -308,16 +309,12 @@ def download_image(url: str, timeout: int = 20) -> bytes:
     try:
         import requests
         resp = requests.get(url, timeout=timeout, headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36"
-            ),
+            "User-Agent": DESKTOP_CHROME_UA,
             "Referer": "https://bgm.tv/",
         })
         raw = resp.content or b""
-        # 简单图片校验
-        if raw[:2] == b"\xff\xd8" or raw[:8] == b"\x89PNG\r\n\x1a\n" \
-                or raw[:4] == b"RIFF":
+        # 只接受真实图片（RIFF 容器还要是 WEBP，不能只看 RIFF 前缀）
+        if _sniff_is_image_bytes(raw):
             return raw
         return b""
     except Exception:  # noqa: BLE001

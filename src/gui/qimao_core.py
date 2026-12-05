@@ -30,6 +30,7 @@ from Crypto.Cipher import AES
 from Crypto.Util.Padding import unpad
 
 # 七猫接口签名（全项目唯一实现，与 SLQimao 内核逐位等价）
+from .user_agents import WENKU8_EDGE_UA
 from . import qimao_sign as _qimao_sign
 from .image_sniff import is_image_bytes as _sniff_is_image_bytes
 
@@ -1000,9 +1001,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                         if url.startswith("http://"):
                             url = "https://" + url[len("http://"):]
                         cov_headers = {
-                            "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                           "AppleWebKit/537.36 (KHTML, like Gecko) "
-                                           "Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"),
+                            "User-Agent": WENKU8_EDGE_UA,
                             "Referer": "https://www.wenku8.cc/",
                         }
                         resp = session.get(url, headers=cov_headers, timeout=15)

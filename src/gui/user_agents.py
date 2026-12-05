@@ -61,6 +61,11 @@ DESKTOP_CHROME_124 = chrome_ua("124.0.0.0")
 MAC_CHROME_121 = chrome_ua("121.0.0.0", platform="mac")
 ANDROID_CHROME_123 = chrome_ua("123.0.0.0", platform="android")
 IOS_SAFARI_17 = chrome_ua("17.0", platform="ios")
+# 哔哩主 UA（Android 10 + Chrome 124，source.py / search.py 共用）
+BILI_ANDROID_UA = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+)
 
 # 多 UA 轮换池（规避单一指纹被限流）
 FANQIE_UA_POOL = (
