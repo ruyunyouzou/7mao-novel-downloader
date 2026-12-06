@@ -871,12 +871,35 @@ class BiliBookSource(BookSource):
         results: Dict[int, str] = dict(cached)
         done_count = [len(cached)]
 
+        # 增量图片预取：每抓完一章就把该章插图提交给图片池，与后续正文抓取
+        # **并行**（图片域名 img.bilinovel.com 与主站不同域，互不抢带宽）。
+        # 旧实现等全部正文抓完才启动图片下载，插图多的书等于两段耗时相加；
+        # 现在重叠后总耗时接近 max(正文, 图片) 而非两者之和。
+        # 收尾仍会调 _prefetch_images：它开头就跳过已缓存 URL，幂等，只补漏。
+        img_pool = ThreadPoolExecutor(
+            max_workers=min(_IMG_WORKERS, max(1, total)))
+        img_futs: Dict[str, object] = {}
+        img_lock = threading.Lock()
+
+        def submit_images(text: str) -> None:
+            """把一章里尚未提交的插图交给图片池（已提交/已缓存的不重复）。"""
+            try:
+                for u in self.image_urls_in([text]):
+                    with img_lock:
+                        if u in img_futs or u in self._image_cache:
+                            continue
+                        img_futs[u] = img_pool.submit(
+                            self._fetch_one_image, u, 3, (0.5, 1.0))
+            except Exception:  # noqa: BLE001 - 增量预取失败绝不影响正文
+                pass
+
         if len(pending) <= 1:
             for i in pending:
                 try:
                     results[i] = self.chapter_text(ctx, catalog[i], session, None) or ""
                 except Exception:  # noqa: BLE001
                     results[i] = ""
+                submit_images(results[i])
                 done_count[0] += 1
                 done_report(done_count[0])
         else:
@@ -902,6 +925,7 @@ class BiliBookSource(BookSource):
                         got[idx] = txt or ""
                     except Exception:  # noqa: BLE001
                         got[idx] = ""
+                    submit_images(got[idx])
                     done_count[0] += 1
                     done_report(done_count[0])
                 return got
@@ -927,11 +951,16 @@ class BiliBookSource(BookSource):
         # 用相邻章的「上一页/下一页」导航拿到真实 URL 后再抓一次。只在失效项上
         # 触发，正常章节零额外请求，不影响限速与狂暴手感。
         self._repair_broken_chapters(ctx, catalog, session, results)
+        # 等增量图片池收尾（正常情况下此时已与正文抓取重叠完成）
+        try:
+            img_pool.shutdown(wait=True)
+        except Exception:  # noqa: BLE001
+            pass
         texts = [results.get(i, "") for i in range(total)]
         # 彩页去重（纯字符串后处理）：插图章里删掉正文已出现的图，避免重复内嵌
         texts = dedup_illustration_images(texts, catalog)
-        # 正文全部抓完后，并发预下载全部插图到缓存：渲染阶段 get_image 只读
-        # 缓存、不发网络、不受 6 秒图片限流，进度条 40% 后可瞬间完成。
+        # 收尾补漏：增量预取漏掉的图在这里补齐（开头跳过已缓存 URL，幂等）。
+        # 渲染阶段 get_image 只读缓存、不发网络、不受图片限流，进度条 40% 后瞬间完成。
         self._prefetch_images(texts)
         return texts
 
