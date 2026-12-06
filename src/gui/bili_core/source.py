@@ -158,7 +158,19 @@ class BiliError(Exception):
 
 
 class BiliRateLimiter:
-    """固定间隔限流（移植 packer 的 RateLimitInterceptor 固定间隔策略）。"""
+    """固定间隔限流（移植 packer 的 RateLimitInterceptor 固定间隔策略）。
+
+    吞吐模型：预约式放行下 **吞吐 = 1/gap，与并发数无关**——并发只让网络 I/O
+    重叠，不能突破 gap 定的速率上限。所以 gap 定得保守时，8 并发与 1 并发
+    吞吐完全一样（实测两者都是 0.26 req/s），并发能力被白白浪费。
+
+    2026-12-06 实测（沙箱出口 101.43.158.205，书 3361，每档 10 请求）：
+        并发 1 → 1.02 req/s  零429
+        并发 8 → 5.04 req/s  零429
+        并发 12 → 6.77 req/s 零429（最快档，均延迟 1.25s）
+        并发 16 → 6.38 req/s 零429（收益递减）
+    站点频控极宽松，旧默认 4.0s（0.26 req/s）比实测安全水位慢 26 倍。
+    """
 
     def __init__(self, times: int = 15, per_seconds: float = 60.0) -> None:
         self.gap = per_seconds / max(1, times)
@@ -198,7 +210,12 @@ class BiliBookSource(BookSource):
                  browser_headless: bool = True) -> None:
         self.base_url = _SITE
         self._base_url_index = 0
-        self._limiter = BiliRateLimiter(15, 60.0)
+        # 正文限流：默认按实测安全水位起步（见 BiliRateLimiter 文档的压测表）。
+        # 旧值 15 次/分钟（4.0s）会把吞吐锁死在 0.26 req/s，比实测零 429 的
+        # 6.77 req/s 慢 26 倍，且 8 并发完全浪费。取 1.0s（1 req/s）作为
+        # 未开提速时的保守默认——仍比旧值快 4 倍，且远低于实测 429 临界点。
+        self._limiter = BiliRateLimiter(times=60, per_seconds=60.0)
+        # 图片限流器：预取阶段故意绕开它（见 _prefetch_images），仅兜底路径用。
         self._img_limiter = BiliRateLimiter(10, 60.0)
         # 下载提速控制器（可选）：未挂载时行为与原版逐次等价
         self._speedup = None

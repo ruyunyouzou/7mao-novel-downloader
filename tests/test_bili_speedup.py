@@ -42,7 +42,7 @@ def test_controller_immediate_enable_applies_safe_gap():
     c = BiliSpeedController()
     c.set_enabled(True, immediate=True)
     assert c.enabled is True
-    assert c.gap == SAFE_GAP == 1.5
+    assert c.gap == SAFE_GAP
     # 关闭后必须恢复原速
     c.set_enabled(False)
     assert c.enabled is False and c.gap == 4.0
@@ -51,19 +51,19 @@ def test_controller_immediate_enable_applies_safe_gap():
 def test_controller_limiter_gap_changes_immediately():
     """下载中改 gap 后，限流器下一次 wait() 读到的就是新值。"""
     from gui.bili_core.source import BiliRateLimiter
-    from gui.bili_core.speedup import BiliSpeedController
+    from gui.bili_core.speedup import BiliSpeedController, DEFAULT_GAP, SAFE_GAP
     limiter = BiliRateLimiter(15, 60.0)
     c = BiliSpeedController()
     c.attach_limiter(limiter)
-    assert limiter.gap == 4.0
+    assert limiter.gap == DEFAULT_GAP
     c.set_enabled(True, immediate=True)
-    assert limiter.gap == 1.5
+    assert limiter.gap == SAFE_GAP
     c.set_enabled(False)
-    assert limiter.gap == 4.0
+    assert limiter.gap == DEFAULT_GAP
 
 
 def test_probe_only_once_and_clamped(monkeypatch):
-    """探测只做一次；返回值被夹在 [1.5, 4.0]。"""
+    """探测只做一次；返回值被夹在 [SAFE_GAP, DEFAULT_GAP]。"""
     from gui.bili_core import speedup as S
     c = S.BiliSpeedController()
     c.set_enabled(True)  # 下载前开启：gap 暂保持 4.0
@@ -223,7 +223,7 @@ def test_plugin_ignores_speedup_when_disabled(monkeypatch):
 
     calls = []
     monkeypatch.setattr(S, "probe_bili_tolerance",
-                        lambda *a, **k: (calls.append(1), 1.5)[1])
+                        lambda *a, **k: (calls.append(1), S.SAFE_GAP)[1])
 
     class _Src:
         def __init__(self):
@@ -507,7 +507,7 @@ def test_429_no_permanent_penalty_floor(monkeypatch):
 
 
 def test_429_recovery_never_goes_below_floor():
-    """渐进恢复不会降得比该档满速下限更低（狂暴≥0.5 / 提速≥1.5）。"""
+    """渐进恢复不会降得比该档满速下限更低（狂暴≥RAGE_GAP / 提速≥SAFE_GAP）。"""
     from gui.bili_core import speedup as S
     for mode, floor in ((S.MODE_RAGE, S.RAGE_GAP), (S.MODE_SAFE, S.SAFE_GAP)):
         c = S.BiliSpeedController()

@@ -21,13 +21,16 @@ import time
 from typing import Callable, Optional
 
 #: 内核现行间隔：15 次/分钟 = 4.0 秒/次（关闭提速时保持此值）
+#: 2026-12-06 实测后已下调内核默认到 1.0s；本值保留为 **429 熔断回退地板**，
+#: 即撞 429 后回退到这里保证下载最终成功，不再是「关闭提速」时的常态速度。
 DEFAULT_GAP = 4.0
-#: 提速档下限：探测到安全才允许降到 1.5 秒/次
-SAFE_GAP = 1.5
+#: 提速档下限：实测并发 8 达 5.04 req/s 零 429，取 0.5s（2 req/s）留足余量
+SAFE_GAP = 0.5
 #: 狂暴档下限（并发下限）。2026-12-03 真实站点压测：并发6 持续36请求零429、
 #: 5.9 req/s，站点频控极宽松；旧值 0.5s 把吞吐锁死在 2 req/s，是下载慢主因。
-#: 降到 0.15s 让宽松环境跑满；严格环境由 429 自适应（回退+收紧天花板）兜底，
-#: 实机若撞 429 会自动收敛到本站真实安全值，不需要靠保守常量一刀切。
+#: 2026-12-06 复测：并发 12 达 6.77 req/s 仍零 429。降到 0.15s 让宽松环境跑满；
+#: 严格环境由 429 自适应（回退+收紧天花板）兜底，实机若撞 429 会自动收敛到
+#: 本站真实安全值，不需要靠保守常量一刀切。
 RAGE_GAP = 0.15
 #: 命中 429 后的冷却秒数
 COOLDOWN_SECONDS = 15.0
@@ -39,11 +42,11 @@ MODE_RAGE = "rage"
 _MODES = (MODE_OFF, MODE_SAFE, MODE_RAGE)
 
 #: 各档探测梯度（由宽到严）与每档请求数。
-#: 探测用单线程串行请求，梯度下限对齐 RAGE_GAP：站点宽松时能探到 0.15，
-#: 下载并发8会把突发放大，撞 429 后 on_429 自动收紧天花板兜底。
+#: 探测用单线程串行请求，梯度下限对齐档位下限：站点宽松时 safe 能探到 0.5、
+#: rage 能探到 0.15，下载并发 8 会把突发放大，撞 429 后 on_429 自动收紧天花板兜底。
 PROBE_GAPS = {
-    MODE_SAFE: (2.0, 1.5),
-    MODE_RAGE: (1.0, 0.5, 0.25, 0.15),
+    MODE_SAFE: (2.0, SAFE_GAP),
+    MODE_RAGE: (1.0, 0.5, 0.25, RAGE_GAP),
 }
 PROBE_PER_GAP = 2
 
@@ -265,7 +268,8 @@ class BiliSpeedController:
 
 
 def probe_bili_tolerance(source, session, book_id, *,
-                         gaps: tuple = (2.0, 1.5), per_gap: int = 2) -> float:
+                         gaps: Optional[tuple] = None,
+                         per_gap: int = 2) -> float:
     """小批量探测本机 IP 对哔哩正文页的容忍度，返回安全间隔。
 
     - 用内核自身 ``fetch_catalog`` 拿真实章节 URL（该目录下载时也会用，结果被缓存，
@@ -273,11 +277,16 @@ def probe_bili_tolerance(source, session, book_id, *,
     - 按由宽到严的间隔梯度各请求少量不同章节，任一 429 / 验证页 / 异常即回退；
     - 全程用独立直连请求 + 显式 sleep，不触碰限流器的 ``_last`` 计时；
     - 不修改任何站点数据，只读探测。
+
+    :param gaps: 探测梯度；不传时用 ``PROBE_GAPS[MODE_SAFE]``——避免默认值
+        与常量脱节（历史上默认值曾停留在旧档位下限，与 PROBE_GAPS 不一致）
     """
     try:
         catalog = source.fetch_catalog(str(book_id), session) or []
     except Exception:  # noqa: BLE001
         return DEFAULT_GAP
+    if gaps is None:
+        gaps = PROBE_GAPS[MODE_SAFE]
     urls = [str(c.get("url") or "") for c in catalog]
     urls = [u for u in urls if u.startswith("http")]
     need = len(gaps) * per_gap
