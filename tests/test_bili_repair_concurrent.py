@@ -26,8 +26,8 @@ from gui.bili_core.source import BiliBookSource  # noqa: E402
 
 def _nav_html(broken_url: str) -> str:
     """构造一个「上一页/下一页」导航，指向指定真 URL。"""
-    return ("var ReadParams={url_previous:'%s',url_next:'%s'};"
-            % (broken_url, broken_url))
+    return (f"var ReadParams={{url_previous:'{broken_url}',"
+            f"url_next:'{broken_url}'}};")
 
 
 def _catalog(n_broken: int):
