@@ -789,52 +789,102 @@ class BiliBookSource(BookSource):
         - 只处理 ``_broken`` 占位项（正常章节零开销）；
         - 正向：从 i-1 章 HTML 的 url_next 取；反向：从 i+1 章的 url_previous 取；
         - 最多探测相邻 1 章，取到就重抓，取不到就放弃（不拖垮整本、不手动输入）。
+
+        并发化：旧实现对每个失效章串行「抓相邻章 HTML → 解析 → 重抓正文」，
+        N 个失效章 = 2N 次串行网络往返；现在先把相邻章 HTML 批量并发预抓
+        （索引去重，连续失效章共享同一邻居时只抓一次），再并发重抓正文，
+        耗时接近单次往返而非累加。results / catalog 的回写留在主线程串行执行，
+        避免并发写共享结构。
         """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
         broken = [i for i, ch in enumerate(catalog) if ch.get("_broken")]
-        if not broken:
+        # 已有正文（缓存命中）无需修补，直接排除——它们也不会触发相邻章预抓
+        pending = [i for i in broken if not results.get(i)]
+        if not pending:
             return
+        total = len(catalog)
+        # 相邻章索引去重：连续失效章会共享同一个邻居，避免重复抓同一页
+        nav_idx: List[int] = []
+        for i in pending:
+            for j in (i - 1, i + 1):
+                if 0 <= j < total and j not in nav_idx:
+                    nav_idx.append(j)
+
+        def worker_session():
+            """工作线程专属 Session（复用连接 + 错开 UA），失败回退调用方会话。"""
+            try:
+                return self._worker_session(session) or session
+            except Exception:  # noqa: BLE001
+                return session
+
+        def fetch_nav(idx: int):
+            try:
+                url = str(catalog[idx].get("url") or "")
+                if not url:
+                    return idx, ""
+                return idx, self._get_page_html(worker_session(), url)
+            except Exception:  # noqa: BLE001
+                return idx, ""
+
         nav_cache: Dict[int, str] = {}
+        if nav_idx:
+            nav_pool = ThreadPoolExecutor(max_workers=min(_TEXT_WORKERS, len(nav_idx)))
+            try:
+                futs = [nav_pool.submit(fetch_nav, j) for j in nav_idx]
+                for fut in as_completed(futs):
+                    try:
+                        idx, html = fut.result()
+                    except Exception:  # noqa: BLE001
+                        continue
+                    nav_cache[idx] = html or ""
+            finally:
+                nav_pool.shutdown(wait=True)
 
-        def nav_html(idx: int) -> str:
-            if idx in nav_cache:
-                return nav_cache[idx]
-            html = ""
-            ch = catalog[idx]
-            url = str(ch.get("url") or "")
-            if url:
-                try:
-                    html = self._get_page_html(session, url)
-                except Exception:  # noqa: BLE001
-                    html = ""
-            nav_cache[idx] = html
-            return html
-
-        for i in broken:
-            if results.get(i):  # 已有正文（缓存命中）无需修补
-                continue
+        def repair_one(i: int):
+            """解析真 URL 并重抓正文；返回 (索引, 正文, 修补后的章字典)。"""
             real_url = ""
             # 正向：上一章的「下一页」指向本章
             if i > 0:
-                real_url = nav_url_from_html(nav_html(i - 1), "next", self.base_url)
+                real_url = nav_url_from_html(nav_cache.get(i - 1, ""), "next", self.base_url)
             # 反向：下一章的「上一页」指向本章
-            if not real_url and i + 1 < len(catalog):
-                real_url = nav_url_from_html(nav_html(i + 1), "prev", self.base_url)
+            if not real_url and i + 1 < total:
+                real_url = nav_url_from_html(nav_cache.get(i + 1, ""), "prev", self.base_url)
             if not real_url:
-                continue
+                return i, "", {}
             fixed = dict(catalog[i])
             fixed["url"] = real_url
             fixed.pop("_broken", None)
             try:
-                text = self.chapter_text(ctx, fixed, session, None) or ""
-                if text:
-                    results[i] = text
-                    # 同步回 catalog：先 clear 再 update，确保旧的 _broken 标记
-                    # 一并移除（单用 update 不会删掉已存在的键，会导致重复导出时
-                    # 再次尝试修补同一章）。
-                    catalog[i].clear()
-                    catalog[i].update(fixed)
+                text = self.chapter_text(ctx, fixed, worker_session(), None) or ""
             except Exception:  # noqa: BLE001
-                pass
+                return i, "", {}
+            return i, text, fixed
+
+        texts: Dict[int, str] = {}
+        fixed_map: Dict[int, Dict] = {}
+        rep_pool = ThreadPoolExecutor(max_workers=min(_TEXT_WORKERS, len(pending)))
+        try:
+            futs = [rep_pool.submit(repair_one, i) for i in pending]
+            for fut in as_completed(futs):
+                try:
+                    i, text, fixed = fut.result()
+                except Exception:  # noqa: BLE001
+                    continue
+                if text:
+                    texts[i] = text
+                    fixed_map[i] = fixed
+        finally:
+            rep_pool.shutdown(wait=True)
+
+        # 回写统一在主线程串行做：results / catalog 是共享结构，不并发写
+        for i, text in texts.items():
+            results[i] = text
+            # 同步回 catalog：先 clear 再 update，确保旧的 _broken 标记
+            # 一并移除（单用 update 不会删掉已存在的键，会导致重复导出时
+            # 再次尝试修补同一章）。
+            catalog[i].clear()
+            catalog[i].update(fixed_map[i])
 
     def context(self, book_id: str, session, report):
         # 使用 _ImageWriter 的 get_image 钩子需要内置图片缓存，故这里是无操作上下文
