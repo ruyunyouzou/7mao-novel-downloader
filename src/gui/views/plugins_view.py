@@ -533,8 +533,11 @@ class PluginsView(QWidget):
                 builtin = self._is_builtin(p)
                 card = PluginCard(p.meta, cat_key, nation, emoji, enabled, builtin,
                                   source_path=str(getattr(p, "_source_path", "") or ""))
-                card.set_toggled(lambda _c=card: self._toggle_plugin(_c))
-                card.set_uninstall(lambda _c=card: self._uninstall_plugin(_c))
+                # QPushButton.clicked 会传 bool checked 作为第一个位置参数，
+                # 必须显式占位接收，否则它会覆盖 _c 默认值，把 bool 当成 card 传入
+                # （实测点启用/卸载按钮抛 AttributeError: 'bool' object has no attribute ...）
+                card.set_toggled(lambda _checked=False, _c=card: self._toggle_plugin(_c))
+                card.set_uninstall(lambda _checked=False, _c=card: self._uninstall_plugin(_c))
                 holder_lay.addWidget(card)
                 self._cards.append(card)
             self.host_lay.addWidget(holder)

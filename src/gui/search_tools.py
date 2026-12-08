@@ -106,7 +106,8 @@ def build_search_tools(win) -> tuple:
         _clear_layout(win.history_chips_layout)
         for kw in store.search_history_all(limit=12):
             win.history_chips_layout.addWidget(
-                _chip(kw, lambda k=kw: (win.search_edit.setText(k), win.do_search())))
+                _chip(kw, lambda _checked=False, k=kw: (
+                    win.search_edit.setText(k), win.do_search())))
         win.history_chips_layout.addStretch()
 
     def reload_bookmarks(_=None):
@@ -121,7 +122,8 @@ def build_search_tools(win) -> tuple:
             src = b.get("source", "")
             win.bookmark_chips_layout.addWidget(
                 _chip(f"⭐{b.get('title','')}",
-                      lambda bid=bid, src=src: win._load_book_by_id(bid, src)))
+                      lambda _checked=False, bid=bid, src=src:
+                          win._load_book_by_id(bid, src)))
         win.bookmark_chips_layout.addStretch()
 
     win.reload_search_tools = lambda: (reload_hist(), reload_bookmarks())
