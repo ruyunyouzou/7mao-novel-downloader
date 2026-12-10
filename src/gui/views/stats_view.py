@@ -305,7 +305,9 @@ class StatsView(QWidget):
                 w.hide()
                 w.deleteLater()
         cards = [
-            (tr("shelf.read"), str(s["read_events"])),
+            # 「阅读」用章节打开次数（read_history 是按「打开一本书」记的，
+            # 同一本翻 30 章只有 1 条，直接展示条数会显得"我明明读了很多次"）。
+            (tr("shelf.read"), str(s.get("chapter_opens") or s.get("read_events") or 0)),
             (tr("extras.stat_days"), str(s["active_days"])),
             (tr("extras.stat_shelf"), str(s["shelf_books"])),
             (tr("extras.stat_reading"), str(s["in_progress"])),
