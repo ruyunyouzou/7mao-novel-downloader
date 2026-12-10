@@ -36,7 +36,9 @@ def test_app_api_failure_falls_back_to_cover_url(qapp, monkeypatch):
     from gui import book_card
 
     monkeypatch.setattr(app_api, "fetch_cover_data", lambda aid: b"")
-    monkeypatch.setattr(helper, "fetch_cover_smart", lambda url, title="": _jpeg_bytes())
+    # 签名要与实现一致：CoverLoader 现在会显式传 timeout（默认 6 秒）
+    monkeypatch.setattr(helper, "fetch_cover_smart",
+                        lambda url, title="", timeout=10: _jpeg_bytes())
 
     loader = book_card.CoverLoader("https://example.com/cover.jpg", app_aid="123")
     got = []

@@ -22,22 +22,28 @@ from .qimao_core import (render_filename, font_combo_items,
                          TITLE_COLOR_PRESETS, sanitize_filename)
 from .nation_theme import color_swatch_icon
 from .i18n import tr
+from . import orphan_threads as _orphan_threads
 
 
 # 目录加载线程可能仍在跑网络请求时对话框就被关闭。无 parent 的 QThread
 # 一旦失去引用被 GC/PySide6 销毁，会直接 abort 整个进程（"QThread: Destroyed
 # while thread is still running"），且第二次关闭对话框才触发——正是用户反馈的
-# 「第一次关不退出、第二次关就退出」根因。用全局集合持有引用直到线程自然结束。
-_orphan_catalog_workers = set()
-# 封面超分线程同样需要全局持引用，避免对话框关闭时销毁运行中的线程导致 abort
-_orphan_cover_hd_workers = set()
-# 头图卡封面加载线程：与书卡同理，全局持有引用直到线程自然结束，
-# 避免弹窗关闭后运行中的 QThread 被销毁导致进程 abort。
-_orphan_hero_loaders = set()
+# 「第一次关不退出、第二次关就退出」根因。
+#
+# 历史上这里有三个各自独立的模块级 set（catalog / cover_hd / hero），
+# 但主窗口 closeEvent 只记得收尾 book_card 与 AsyncCover 那两套——
+# 于是「打开过下载弹窗再退出程序」必然 abort。现在统一登记到
+# gui.orphan_threads，退出时一处收尾全部。
+#
+# 下面三个别名指向同一张登记表，只为兼容既有测试/诊断脚本对这些名字的引用，
+# 新代码请直接用 _orphan_threads.register / unregister。
+_orphan_catalog_workers = _orphan_threads.registry_set()
+_orphan_cover_hd_workers = _orphan_threads.registry_set()
+_orphan_hero_loaders = _orphan_threads.registry_set()
 
 
 def _release_hero_loader(loader: QThread) -> None:
-    _orphan_hero_loaders.discard(loader)
+    _orphan_threads.unregister(loader)
     try:
         loader.deleteLater()
     except RuntimeError:  # noqa: BLE001
@@ -62,7 +68,7 @@ class _HeroCoverLoader(QThread):
         self.app_aid = str(app_aid or "").strip()
         self.title = str(title or "")
         self.raw_bytes = b""
-        _orphan_hero_loaders.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda l=self: _release_hero_loader(l))
 
     def run(self) -> None:
@@ -97,7 +103,7 @@ class _HeroCoverLoader(QThread):
 
 
 def _release_cover_hd_worker(worker: _CoverHDWorker) -> None:
-    _orphan_cover_hd_workers.discard(worker)
+    _orphan_threads.unregister(worker)
     try:
         worker.deleteLater()
     except RuntimeError:  # noqa: BLE001
@@ -117,7 +123,7 @@ class _CoverHDWorker(QThread):
         self.mode = mode        # api_search / url / upscale
         self.payload = payload
         self.target_long_edge = int(target_long_edge or 0)
-        _orphan_cover_hd_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
     def run(self) -> None:
@@ -177,7 +183,7 @@ class _BookCoverEnhanceWorker(QThread):
         self.source_path = str(source_path or "")
         self.target_long_edge = int(target_long_edge or 0)
         self.force = bool(force)
-        _orphan_cover_hd_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
     def run(self) -> None:
@@ -234,7 +240,7 @@ class _UserCoverEnhanceWorker(QThread):
         self.src_path = str(src_path or "")
         self.target_long_edge = int(target_long_edge or 0)
         self.force = bool(force)
-        _orphan_cover_hd_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
     def run(self) -> None:
@@ -283,7 +289,7 @@ class _BookCoverFetchEnhanceWorker(QThread):
         self.book = dict(book or {})
         self.target_long_edge = int(target_long_edge or 0)
         self.force = bool(force)
-        _orphan_cover_hd_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_cover_hd_worker(w))
 
     def run(self) -> None:
@@ -323,7 +329,7 @@ def _release_catalog_worker(worker: QThread) -> None:
     只从全局孤儿集合摘除并 deleteLater；线程体已由 finished 信号保证结束，
     绝不在对话框 closeEvent 里对运行中的线程手动 deleteLater（会 abort 进程）。
     """
-    _orphan_catalog_workers.discard(worker)
+    _orphan_threads.unregister(worker)
     try:
         worker.deleteLater()
     except RuntimeError:  # noqa: BLE001 - C++ 对象已销毁
@@ -346,7 +352,7 @@ class _BiliCatalogWorker(QThread):
         # 不设 parent：宿主对话框销毁时不要连带销毁可能仍在运行的线程。
         super().__init__(parent)
         self.book_id = str(book_id)
-        _orphan_catalog_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_catalog_worker(w))
 
     def run(self) -> None:
@@ -391,7 +397,7 @@ class _Wenku8CatalogWorker(QThread):
         self.book_id = str(book_id)
         # 从创建起纳入全局追踪，结束时自动释放；否则对话框 closeEvent 后
         # 失去引用被销毁，运行中的线程触发进程级 abort。
-        _orphan_catalog_workers.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda w=self: _release_catalog_worker(w))
 
     def run(self) -> None:
@@ -1235,9 +1241,9 @@ class DownloadDialog(QDialog):
         # 对话框关闭时协作取消后台取目录线程。关键：绝不 deleteLater 一个
         # 可能仍在运行的 QThread（会 abort 整个进程，且表现为第二次关闭才崩）。
         # 只断开回连到本对话框的信号、请求中断，并给一点时间自然结束；
-        # 线程对象的回收统一交给 _orphan_catalog_workers + finished 自释放钩子。
-        # 头图卡封面加载线程：只断开回连本对话框的信号，线程对象交给
-        # _orphan_hero_loaders + finished 自释放钩子，绝不手动 deleteLater。
+        # 线程对象的回收统一交给 gui.orphan_threads 登记表 + finished 自释放钩子。
+        # 头图卡封面加载线程：只断开回连本对话框的信号，线程对象同样交给
+        # gui.orphan_threads，绝不手动 deleteLater。
         hero_loader = getattr(self, "_hero_cover_loader", None)
         self._hero_cover_loader = None
         if hero_loader is not None:

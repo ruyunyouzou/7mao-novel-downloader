@@ -219,10 +219,13 @@ Gitee:https://gitee.com/xingyv1024/7mao-novel-downloader/
             self.message = message
             super().__init__(self.message)
 
-    def _gaunade(self) -> int:
+    def _gaunade(self) -> None:
+        """占位方法：内核私有部分未随本发行版提供，调用即无操作。
+
+        历史上标注为 ``-> int`` 但函数体只有 docstring（隐式返回 None），
+        与标注矛盾；全仓无调用点，故按实际行为修正标注，不改语义。
         """
-        出于保护因素，项目内核模块的核心部分代码经社区讨论，决定暂时保持私有状态。
-        """
+        return None
 
     def write_update(self, datafolder: str) -> None:
         """

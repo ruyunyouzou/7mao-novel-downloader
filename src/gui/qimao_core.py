@@ -844,7 +844,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
               chapter_font: str = "", volume_font: str = "",
               chapter_color: str = "", volume_color: str = "",
               chapter_hero: Optional[bool] = None, hero_mode: Optional[str] = None,
-              hero_fixed: str = "", hero_library: str = "genshin",
+              hero_fixed: str = "",
               chapter_tail: Optional[bool] = None, tail_mode: Optional[str] = None,
               tail_fixed: str = "", smart_art: Optional[bool] = None,
               source: Optional[BookSource] = None,
@@ -875,7 +875,6 @@ def build_txt(book_id: str, save_path: str, fmt: str,
         底部渐隐已烘焙进 PNG）。默认 False（关闭）。
     :param hero_mode: 题图分配方式：rotate=按章轮换 / fixed=固定一张 / none=不用。
     :param hero_fixed: hero_mode=fixed 时指定的题图 key（如 Columbina）。
-    :param hero_library: 题图图库 key（保留兼容，题图固定用 genshin 原神库）。
     :param chapter_tail: 仅 EPUB 生效——每章正文之后插入章末尾图（原神地理志
         风景图，顶部渐隐已烘焙进 PNG）。默认 False（关闭）。
     :param tail_mode: 尾图分配方式：rotate=按章轮换 / fixed=固定一张 / none=不用。

@@ -19,6 +19,9 @@ from gui.plugin.base import (
 )
 from gui.bili_core import BiliBookSource
 from gui.image_sniff import is_image_bytes as _sniff_is_image_bytes
+from gui.qimao_core import sanitize_filename
+from gui.volume_export import VolumeExportSpec, export_volumes
+from gui.wenku8_core import wenku8_volumes as _volumes_api
 
 
 class BiliNovelDownloader(DownloaderBase):
@@ -123,244 +126,46 @@ class BiliNovelDownloader(DownloaderBase):
 
     def _download_volumes(self, book_id, save_path, fmt, progress_cb,
                           kwargs, mode, selected_volumes):
-        """哔哩分卷导出（单独适配版）：全书正文只抓一次，按卷切片写出多个文件。
+        """按卷导出（哔哩）：书源差异塞进 VolumeExportSpec，骨架交给公共引擎。
 
-        与文库8分卷导出同构，差异点：
-        - 书源用 BiliBookSource，正文由实例缓存保证每章只抓一次网络；
-        - 每卷封面优先用目录页该卷的日版封面图，拿不到才用 AI 超分/整本原图兜底；
-        - 不强制「图与书一起成功」——哔哩正文内嵌图较少，缺图不阻断出书。
-
-        进度：预取 2→40，N 卷平分 40→99，全部成功后统一 100。
+        重构前与文库8插件 77% 雷同（264 行 / 240 行、逐字相同 195 行），
+        差异只有：会话来源、提速预处理、卷封面取法、缺图不阻断、文案。
         """
-        from gui.qimao_core import build_txt as _build_txt, sanitize_filename
-        from gui.datastore import DataStore
-        from gui.wenku8_core.wenku8_volumes import (
-            group_volumes, select_volumes, volume_filename_template,
-            volume_label,
+        return export_volumes(
+            self._volume_spec(kwargs),
+            book_id=book_id, save_path=save_path, fmt=fmt,
+            progress_cb=progress_cb, kwargs=kwargs,
+            mode=mode, selected_volumes=selected_volumes,
+            download_result_cls=DownloadResult,
+            download_cancelled_cls=DownloadCancelled,
+            sanitize_filename=sanitize_filename,
+            volumes_api=_volumes_api,
         )
 
-        title = str(kwargs.get("title") or "")
-        store = DataStore()
+    def _volume_spec(self, kwargs):
+        """哔哩与文库8分卷导出的真实差异（仅这 6 点）。"""
+        def _make():
+            return BiliBookSource()
 
-        def opt(key, default=None):
-            return kwargs.get(key) or store.settings_get(f"epub_{key}", default)
-
-        chapter_font = opt("chapter_font", "builtin:mashan") or "builtin:mashan"
-        volume_font = opt("volume_font", "builtin:zhimang") or "builtin:zhimang"
-        chapter_color = opt("chapter_color", "") or ""
-        volume_color = opt("volume_color", "") or ""
-        colorize = kwargs.get("colorize_dialogue")
-        if colorize is None:
-            colorize = bool(store.settings_get("epub_colorize_dialogue", True))
-        chapter_hero = kwargs.get("chapter_hero")
-        if chapter_hero is None:
-            chapter_hero = bool(store.settings_get("epub_chapter_hero", False))
-        hero_mode = opt("hero_mode", "rotate") or "rotate"
-        hero_fixed = opt("hero_fixed", "") or ""
-        chapter_tail = kwargs.get("chapter_tail")
-        if chapter_tail is None:
-            chapter_tail = bool(store.settings_get("epub_chapter_tail", False))
-        tail_mode = opt("tail_mode", "rotate") or "rotate"
-        tail_fixed = opt("tail_fixed", "") or ""
-        smart_art = kwargs.get("smart_art")
-        if smart_art is None:
-            smart_art = bool(store.settings_get("epub_smart_art", True))
-
-        source = BiliBookSource()
-        session = source._session()
-        self._apply_speedup(kwargs, source, book_id, session)
-        base_tpl = str(kwargs.get("filename_template") or "")
-
-        def _prefetch_progress(done, total):
-            if progress_cb is not None and total:
-                progress_cb(min(40, 2 + int(done / total * 38)))
-
-        try:
-            detail, catalog, _texts = source.prefetch_book(
-                book_id, session, on_progress=_prefetch_progress)
-        except DownloadCancelled:
-            source.close()
-            raise
-        except Exception as exc:  # noqa: BLE001
-            source.close()
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False, message=f"哔哩分卷导出失败（预取正文）: {exc}",
-            )
-
-        volumes = group_volumes(catalog)
-        chosen = select_volumes(volumes, mode, selected_volumes)
-        if not chosen:
-            source.close()
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message="哔哩分卷导出失败：未选择任何卷（请至少勾选一卷）",
-            )
-
-        # 分卷产物统一收进「书名/」子目录，与文库8分卷导出行为一致。
-        folder_name = sanitize_filename(
-            title or str(detail.get("title") or "") or f"book_{book_id}"
-        ) or f"book_{book_id}"
-        volume_root = os.path.join(save_path, folder_name)
-        created_root = not os.path.isdir(volume_root)
-        try:
-            os.makedirs(volume_root, exist_ok=True)
-        except OSError as exc:
-            source.close()
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message=f"哔哩分卷导出失败：无法创建分卷文件夹「{folder_name}」：{exc}",
-            )
-
-        n = len(chosen)
-        span = 59.0 / n  # 40 → 99
-        written: list = []
-        failed: list = []
-        vol_state: list = [{
-            "name": str(v.get("name") or f"第{i + 1}卷"),
-            "chapters": int(v.get("count", 0) or 0),
-            "progress": 0,
-            "status": "waiting",
-        } for i, v in enumerate(chosen)]
-
-        def _report(percent: int) -> None:
-            if progress_cb is None:
-                return
-            try:
-                progress_cb(percent, volumes=vol_state)
-            except TypeError:  # 旧回调签名 progress_cb(p)
-                progress_cb(percent)
-
-        for i, vol in enumerate(chosen):
-            def _vol_progress(_p, _base=40 + i * span, _span=span, _i=i):
-                pct = max(0, min(100, int(_p)))
-                vol_state[_i]["progress"] = pct
-                vol_state[_i]["status"] = "downloading" if pct < 100 else "done"
-                _report(min(99, int(_base + (pct / 100.0) * _span)))
-
-            vol_state[i]["status"] = "downloading"
-            vol_state[i]["progress"] = 0
-            _report(min(99, int(40 + i * span)))
-
+        return VolumeExportSpec(
+            source_key="bilinovel",
+            source_name="哔哩",
+            success_note="，算法还原+浏览器兜底",
+            fail_prefix="哔哩",
+            strict_images=False,  # 哔哩正文内嵌图较少，缺图不阻断出书
+            volume_fail_note="",
+            cover_kwarg="cover_bytes",
+            make_source=_make,
+            session_of=lambda src: src._session(),
+            prepare=lambda src, bid, sess: self._apply_speedup(
+                kwargs, src, bid, sess),
+            close_source=lambda src: src.close(),
             # 每卷封面：该卷目录页封面 → AI 超分兜底 → 整本原图兜底
-            vol_cover = self._volume_cover_bytes(
-                kwargs, source, book_id, session, vol_name=str(vol.get("name") or ""))
-
-            try:
-                result = _build_txt(
-                    book_id=str(book_id),
-                    save_path=volume_root,
-                    fmt=fmt,
-                    progress_cb=_vol_progress,
-                    title_hint=title,
-                    author_hint=str(kwargs.get("author") or ""),
-                    start_chapter=int(vol["start"]),
-                    end_chapter=int(vol["end"]),
-                    filename_template=volume_filename_template(base_tpl, vol["name"]),
-                    colorize_dialogue=bool(colorize),
-                    chapter_font=str(chapter_font or ""),
-                    volume_font=str(volume_font or ""),
-                    chapter_color=str(chapter_color or ""),
-                    volume_color=str(volume_color or ""),
-                    chapter_hero=bool(chapter_hero),
-                    hero_mode=str(hero_mode),
-                    hero_fixed=str(hero_fixed),
-                    chapter_tail=bool(chapter_tail),
-                    tail_mode=str(tail_mode),
-                    tail_fixed=str(tail_fixed),
-                    smart_art=bool(smart_art),
-                    source=source,
-                    cover_bytes=vol_cover,
-                )
-                written.append({
-                    "name": vol["name"],
-                    "start": vol["start"],
-                    "end": vol["end"],
-                    "count": vol["count"],
-                    "file_path": result.get("file_path", ""),
-                    "chapters": result.get("chapters", 0),
-                    "label": volume_label(vol),
-                })
-                vol_state[i]["progress"] = 100
-                vol_state[i]["status"] = "done"
-                _report(min(99, int(40 + (i + 1) * span)))
-            except DownloadCancelled:
-                source.close()
-                raise
-            except Exception as exc:  # noqa: BLE001
-                failed.append(f"{volume_label(vol)}: {exc}")
-                vol_state[i]["status"] = "failed"
-                vol_state[i]["error"] = str(exc)
-                _report(min(99, int(40 + (i + 1) * span)))
-
-        source.close()
-
-        # 任一卷失败即整单失败，清理半成品，避免残缺文件误导用户。
-        if failed:
-            for _w in written:
-                _p = _w.get("file_path", "")
-                if not _p:
-                    continue
-                try:
-                    if os.path.isdir(_p):
-                        import shutil as _shutil
-                        _shutil.rmtree(_p, ignore_errors=True)
-                    elif os.path.exists(_p):
-                        os.remove(_p)
-                except Exception:  # noqa: BLE001
-                    pass
-            try:
-                if created_root:
-                    import shutil as _shutil
-                    _shutil.rmtree(volume_root, ignore_errors=True)
-                elif os.path.isdir(volume_root) and not os.listdir(volume_root):
-                    os.rmdir(volume_root)
-            except Exception:  # noqa: BLE001
-                pass
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message=("哔哩下载失败：共 " + f"{len(failed)} 卷未成功（"
-                         + "；".join(failed[:3]) + "）"),
-                extra={"volume_failures": failed,
-                       "volumes_written_discarded": len(written),
-                       "volumes_progress": vol_state},
-            )
-        if not written:
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False, message="哔哩分卷导出失败：所有卷均未写出",
-            )
-        if progress_cb is not None:
-            progress_cb(100)
-
-        total_chapters = sum(int(v.get("count", 0)) for v in written)
-        fmt_label = {"txt": "TXT", "chapter": "分章TXT", "epub": "EPUB"}.get(fmt, fmt)
-        msg = (f"已按卷导出 {len(written)} 卷，共 {total_chapters} 章"
-               f"（{fmt_label}·哔哩，算法还原+浏览器兜底）→ 文件夹：{folder_name}")
-        return DownloadResult(
-            book_id=str(book_id),
-            title=title or str(detail.get("title") or f"book_{book_id}"),
-            success=True,
-            file_path=written[0].get("file_path", ""),
-            message=msg,
-            extra={
-                "chapters": total_chapters,
-                "total": len(catalog),
-                "format": fmt,
-                "real": True,
-                "source": "bilinovel",
-                "volume_mode": mode,
-                "output_dir": volume_root,
-                "volumes": written,
-                "volumes_progress": vol_state,
-                "volume_failures": [],
-                "images_failed": 0,
-                "author": str(detail.get("author") or kwargs.get("author") or ""),
-            },
+            volume_cover=lambda src, vol, texts, bid: self._volume_cover_bytes(
+                kwargs, src, bid, src._session(),
+                vol_name=str(vol.get("name") or "")) or None,
         )
+
 
     def download(self, book_id, save_path, fmt="txt", progress_cb=None, **kwargs):
         # 分卷导出：哔哩插件内部分支（与文库8同构的单独适配版）。

@@ -21,6 +21,8 @@ import tempfile
 import threading
 from typing import Optional
 
+from ..logutil import log_error
+
 _SITE = "https://www.bilinovel.com"
 
 _REMOVE_HIDDEN_JS = r"""
@@ -144,14 +146,17 @@ class BrowserFallback:
                     pass
 
     def close(self) -> None:
+        # 关闭失败不阻断退出，但必须留痕：静默吞掉会导致「退出后残留
+        # chromium 进程」这类问题只能靠猜（用户侧看不到任何信息）。
         try:
             if self._browser:
                 self._browser.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log_error("哔哩浏览器关闭失败（可能残留后台进程）", exc,
+                      tag="bili.browser")
         try:
             if self._pw:
                 self._pw.stop()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log_error("Playwright 运行时停止失败", exc, tag="bili.browser")
         self._browser = self._context = self._page = self._pw = None

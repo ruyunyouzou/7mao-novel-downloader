@@ -61,7 +61,6 @@ class QimaoRealDownloader(DownloaderBase):
             chapter_hero = bool(store.settings_get("epub_chapter_hero", False))
         hero_mode = kwargs.get("hero_mode") or store.settings_get("epub_hero_mode", "rotate") or "rotate"
         hero_fixed = kwargs.get("hero_fixed") or store.settings_get("epub_hero_fixed", "") or ""
-        hero_library = "genshin"  # 题图固定用原神祈愿立绘库
         # 章末尾图（原神地理志风景图）：全局设置，可由下载对话框本次覆盖
         chapter_tail = kwargs.get("chapter_tail")
         if chapter_tail is None:
@@ -106,7 +105,6 @@ class QimaoRealDownloader(DownloaderBase):
                 chapter_hero=bool(chapter_hero),
                 hero_mode=str(hero_mode),
                 hero_fixed=str(hero_fixed),
-                hero_library=str(hero_library),
                 chapter_tail=bool(chapter_tail),
                 tail_mode=str(tail_mode),
                 tail_fixed=str(tail_fixed),

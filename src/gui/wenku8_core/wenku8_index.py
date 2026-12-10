@@ -25,6 +25,8 @@ from typing import Dict, List, Optional
 
 from bs4 import BeautifulSoup
 
+from ..logutil import log_error
+
 from .wenku8_auth import get_base_url, make_session
 from .wenku8_match import matches as _matches, relevance as _relevance
 from .wenku8_reader import _decode
@@ -120,8 +122,13 @@ def load_index() -> Dict[str, str]:
         books = data.get("books") if isinstance(data, dict) else None
         if isinstance(books, dict):
             return {str(k): str(v) for k, v in books.items() if v}
-    except Exception:  # noqa: BLE001
-        pass
+    except FileNotFoundError:
+        pass  # 首次启动本就没有索引文件，属正常
+    except Exception as exc:  # noqa: BLE001
+        # 索引损坏会让「搜索补全/分类号速查」整体降级且没有任何痕迹，
+        # 用户只会觉得「搜不到书」，这里必须留可排查的记录。
+        log_error("文库8全站索引读取失败（文件损坏或权限不足）", exc,
+                  tag="wenku8.index")
     return {}
 
 

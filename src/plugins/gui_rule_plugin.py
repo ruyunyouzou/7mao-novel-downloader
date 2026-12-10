@@ -34,15 +34,14 @@ class GuiRuleDownloader(DownloaderBase):
     def download(self, book_id, save_path, fmt="txt", progress_cb=None, **kwargs):
         from gui.datastore import DataStore
         from gui.gui_rule_epub import parse_external_epub
+        from gui.image_sniff import is_image_bytes
         from gui.qimao_core import build_txt
+        from gui.volume_export import collect_epub_options
 
         epub_path = str(kwargs.get("gui_rule_path") or book_id or "")
         title = str(kwargs.get("title") or os.path.splitext(
             os.path.basename(epub_path))[0] or "未命名")
         author = str(kwargs.get("author") or "")
-
-        def opt(key: str, default=None):
-            return kwargs.get(key) or DataStore().settings_get(f"epub_{key}", default)
 
         try:
             source = parse_external_epub(epub_path)
@@ -62,39 +61,31 @@ class GuiRuleDownloader(DownloaderBase):
             try:
                 with open(cover_path, "rb") as fh:
                     chosen = fh.read()
-                if chosen[:3] == b"\xff\xd8\xff" or chosen[:8] == b"\x89PNG\r\n\x1a\n" \
-                        or chosen[:6] in (b"GIF87a", b"GIF89a") \
-                        or (len(chosen) >= 12 and chosen[8:12] == b"WEBP"):
+                # 统一走 gui.image_sniff（原先这里手写了 JPEG/PNG/GIF/WEBP 四种
+                # 魔数，与 build_txt 内部的校验实现不同步：那边支持 AVIF/BMP 等）
+                if is_image_bytes(chosen):
                     cover = chosen
             except Exception:  # noqa: BLE001
                 pass
 
+        # EPUB 排版选项统一由 volume_export.collect_epub_options 收敛，
+        # 不再在这里手抄一份 opt(...) —— 那份手抄版曾与下载插件逐项不同步。
+        build_kwargs = collect_epub_options(kwargs, DataStore())
+        build_kwargs.update(
+            book_id=str(book_id or epub_path),
+            save_path=save_path,
+            fmt="epub",  # 只做 EPUB，与 TXT 无关
+            progress_cb=progress_cb,
+            title_hint=title,
+            author_hint=author or source._author,
+            start_chapter=int(kwargs.get("start_chapter") or 0),
+            end_chapter=int(kwargs.get("end_chapter") or 0),
+            filename_template=str(kwargs.get("filename_template") or "{title}"),
+            source=source,
+            cover_bytes=cover,
+        )
         try:
-            result = build_txt(
-                book_id=str(book_id or epub_path),
-                save_path=save_path,
-                fmt="epub",  # 只做 EPUB，与 TXT 无关
-                progress_cb=progress_cb,
-                title_hint=title,
-                author_hint=author or source._author,
-                start_chapter=int(kwargs.get("start_chapter") or 0),
-                end_chapter=int(kwargs.get("end_chapter") or 0),
-                filename_template=str(kwargs.get("filename_template") or "{title}"),
-                colorize_dialogue=bool(kwargs.get("colorize_dialogue", True)),
-                chapter_font=str(opt("chapter_font", "builtin:mashan") or "builtin:mashan"),
-                volume_font=str(opt("volume_font", "builtin:zhimang") or "builtin:zhimang"),
-                chapter_color=str(opt("chapter_color", "") or ""),
-                volume_color=str(opt("volume_color", "") or ""),
-                chapter_hero=kwargs.get("chapter_hero"),
-                hero_mode=str(kwargs.get("hero_mode") or opt("hero_mode", "rotate") or "rotate"),
-                hero_fixed=str(kwargs.get("hero_fixed") or opt("hero_fixed", "") or ""),
-                chapter_tail=kwargs.get("chapter_tail"),
-                tail_mode=str(kwargs.get("tail_mode") or opt("tail_mode", "rotate") or "rotate"),
-                tail_fixed=str(kwargs.get("tail_fixed") or opt("tail_fixed", "") or ""),
-                smart_art=kwargs.get("smart_art"),
-                source=source,
-                cover_bytes=cover,
-            )
+            result = build_txt(**build_kwargs)
         except DownloadCancelled:
             raise
         except Exception as exc:  # noqa: BLE001

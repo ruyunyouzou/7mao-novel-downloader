@@ -102,10 +102,13 @@ class FollowDialog(QDialog):
     def stop_workers(self) -> None:
         """停止所有仍在运行的追更线程，避免对话框/主窗口销毁时崩溃。
 
-        先协作式取消（进度回调抛 DownloadCancelled，内核自然收尾、清理 .part），
-        只有当它卡在网络 I/O 上超过 2 秒才 terminate 兜底。原来一上来就
-        terminate，会把正在写盘的内核硬杀，留下半截 EPUB/TXT 或损坏的 ZIP 缓存。
+        先协作式取消（进度回调抛 DownloadCancelled，内核自然收尾、清理 .part）。
+        **不再 terminate 兜底**：这些线程正在写 EPUB/TXT 与 ZIP 缓存，硬杀会
+        留下损坏的压缩包（用户侧表现为「追更后书打不开了」），比残留一个线程
+        危险得多。超时未结束的线程交由 gui.orphan_threads 在程序退出时统一
+        收尾（那里也只是请求中断 + 限时等待，最后靠 os._exit 终结进程）。
         """
+        from . import orphan_threads
         for w in list(self._workers):
             try:
                 if not w.isRunning():
@@ -114,9 +117,9 @@ class FollowDialog(QDialog):
                 if callable(cancel):
                     cancel()
                     w.wait(2000)
+                # 仍未结束：登记进全局表，退出时由 shutdown_all 再等一轮。
                 if w.isRunning():
-                    w.terminate()
-                    w.wait(800)
+                    orphan_threads.register(w)
             except RuntimeError:
                 # 底层 C++ 对象已销毁时忽略
                 pass
@@ -150,8 +153,13 @@ class FollowDialog(QDialog):
         self.btn_follow = QPushButton(tr("follow.update_selected"))
         self.btn_follow.clicked.connect(self._follow_selected)
         self.btn_follow.setEnabled(False)
+        # 移除追更：此前 datastore.follow_remove 存在但没有任何入口，
+        # 用户追更错了书只能改配置文件。
+        self.btn_remove = QPushButton(tr("follow.remove"))
+        self.btn_remove.clicked.connect(self._remove_selected)
         row.addWidget(self.btn_check)
         row.addWidget(self.btn_follow)
+        row.addWidget(self.btn_remove)
         row.addStretch()
         btn_close = QPushButton(tr("dlg.cancel"))
         btn_close.clicked.connect(self.reject)
@@ -190,6 +198,8 @@ class FollowDialog(QDialog):
                 "file_path": e.get("file_path", ""),
                 "last_chapter": last,
                 "source": e.get("source", ""),
+                # 追更记录主键（follow_upsert 写入的 id），移除时用
+                "follow_id": str(f.get("id", "") or ""),
             }
             self._records.append(rec)
         self._render(self._records, checked=False)
@@ -212,6 +222,41 @@ class FollowDialog(QDialog):
                     item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                     item.setCheckState(Qt.Checked if (has_new and checked) else Qt.Unchecked)
                 self.table.setItem(r, c, item)
+
+    def _remove_selected(self) -> None:
+        """停止追更选中行（删除 follow 记录，不动书架与已下载文件）。"""
+        rows = sorted({i.row() for i in self.table.selectedItems()})
+        if not rows:
+            QMessageBox.information(self, tr("follow.title"), tr("follow.select_row"))
+            return
+        names = [str(self._records[r].get("title", "")) for r in rows
+                 if 0 <= r < len(self._records)]
+        if QMessageBox.question(
+            self, tr("common.confirm"),
+            tr("follow.confirm_remove", titles="、".join(names)),
+            QMessageBox.Yes | QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        removed = 0
+        for r in rows:
+            if not (0 <= r < len(self._records)):
+                continue
+            rec = self._records[r]
+            fid = str(rec.get("follow_id", "") or "")
+            if not fid:
+                # 兜底：按 follow_upsert 的复合键（book_id + format）匹配
+                for f in self.store.follow_all():
+                    if (str(f.get("book_id", "")) == rec.get("book_id")
+                            and f.get("format", "txt") == rec.get("format", "txt")):
+                        fid = str(f.get("id", "") or "")
+                        break
+            if fid and self.store.follow_remove(fid):
+                removed += 1
+        # 重新加载：被移除的书 next open 会按本地文件重新估算，不再追更
+        self._load()
+        if removed:
+            QMessageBox.information(self, tr("follow.title"),
+                                    tr("follow.removed", n=removed))
 
     def _check(self) -> None:
         if not self._records:

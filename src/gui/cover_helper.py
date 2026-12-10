@@ -28,6 +28,9 @@ from urllib.parse import urlparse
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPixmap
 
+# 本模块的封面下载要读 is_shutting_down()，用来在退出阶段直接放弃新请求。
+# （atexit 收尾钩子由 orphan_threads 在导入时自动注册，无需在此显式调用。）
+
 from .user_agents import DESKTOP_CHROME_UA
 from . import render_quality
 from .image_sniff import is_image_bytes as _sniff_is_image_bytes
@@ -96,6 +99,11 @@ def fetch_cover_bytes(url: str, timeout: int = 10) -> bytes:
     import requests
     if not url or not url.lower().startswith(("http://", "https://")):
         return b""
+    from . import orphan_threads
+    # 程序已在退出：不再发起新请求（退出阶段每个请求都会拖慢关闭、
+    # 并让解释器 GC 撞上仍在运行的线程）
+    if orphan_threads.is_shutting_down():
+        return b""
     headers = {"User-Agent": _COVER_UA, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
     try:
         host = urlparse(url).netloc
@@ -111,6 +119,10 @@ def fetch_cover_bytes(url: str, timeout: int = 10) -> bytes:
     except Exception:  # noqa: BLE001
         pass
     # 指纹兜底：裸请求被 CDN 按 TLS 指纹拦掉时救回（正常情况不走到这里）
+    # 二次尝试前再查一次退出标志：直连若已耗掉整个超时，兜底再跑一遍等于
+    # 把单张封面的最坏耗时翻倍，退出时等不起。
+    if orphan_threads.is_shutting_down():
+        return b""
     return _fetch_cover_cloak(url, timeout, headers.get("Referer", ""))
 
 
@@ -358,19 +370,19 @@ class AsyncCover(QThread):
 
     loaded = Signal(str, QImage)
 
-    _orphans: set = set()
-
     def __init__(self, url: str, title: str = "") -> None:
         super().__init__()
         self.url = url
         # 文库8书名用于严格匹配 Bangumi 官方大图（括号别名参与匹配）
         self.title = title
-        AsyncCover._orphans.add(self)
+        from . import orphan_threads
+        orphan_threads.register(self)
         self.finished.connect(lambda l=self: self._release(l))
 
     @staticmethod
-    def _release(loader: AsyncCover) -> None:
-        AsyncCover._orphans.discard(loader)
+    def _release(loader: "AsyncCover") -> None:
+        from . import orphan_threads
+        orphan_threads.unregister(loader)
         loader.deleteLater()
 
     def run(self) -> None:
@@ -386,10 +398,16 @@ class AsyncCover(QThread):
 
     @staticmethod
     def stop_all() -> None:
-        """程序退出时统一停止仍在运行的加载线程。"""
-        for loader in list(AsyncCover._orphans):
-            try:
-                if loader.isRunning():
-                    loader.wait(800)
-            except Exception:  # noqa: BLE001
-                pass
+        """程序退出时统一停止仍在运行的加载线程。
+
+        历史实现只 ``wait(800)``，既不发中断请求、也不处理超时——
+        线程若还在 SSL 握手就会一直挂着，退出阶段照样 abort。
+        现统一委托 ``orphan_threads.shutdown_all``：先请求中断再限时等待。
+        """
+        from . import orphan_threads
+        orphan_threads.shutdown_all(timeout_ms=800)
+
+    @property
+    def _orphans(self):  # 兼容旧测试/诊断脚本读取的类属性名
+        from . import orphan_threads
+        return orphan_threads.registry_set()

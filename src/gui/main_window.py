@@ -3036,6 +3036,15 @@ class MainWindow(QMainWindow):
                 old.loaded.disconnect()
             except (RuntimeError, TypeError):
                 pass
+            # 断开信号后线程仍会把图下完（无法安全强杀），让它自然结束即可；
+            # 但必须保证有析构者，否则运行中的 QThread 会触发进程 abort。
+            try:
+                if not old.isRunning():
+                    from . import orphan_threads
+                    orphan_threads.unregister(old)
+                    old.deleteLater()
+            except RuntimeError:
+                pass
             self._detail_cover_loader = None
 
         if not url:
@@ -3730,10 +3739,11 @@ class MainWindow(QMainWindow):
                     pass
                 worker.quit()
                 worker.wait(1500)
-                # 超时仍未结束才强制终止（wait 确保真正退出，避免销毁运行中的线程崩溃）
-                if worker.isRunning():
-                    worker.terminate()
-                    worker.wait(1000)
+                # 超时不再 terminate()：强杀持有 GIL/锁的线程会死锁或 "假死"，
+                # 是退出后进程残留的常见诱因（本函数上方注释已写明，但这行
+                # 一直在打自己的脸）。等不到就留给 aboutToQuit 的
+                # orphan_threads.shutdown_all 再等一轮，最后 _hard_exit 的
+                # os._exit 保证进程一定消失。
         # 兜底：停止所有挂在窗口对象树上的后台线程（微信读书/Calibre/笔记/WebDAV/刮削等）。
         # 这些 worker 以窗口或各 view 为 parent，退出时若仍在跑会随父对象销毁而崩溃。
         from PySide6.QtCore import QThread
@@ -3751,45 +3761,59 @@ class MainWindow(QMainWindow):
                         pass
                     worker.quit()
                     worker.wait(800)
-                    if worker.isRunning():
-                        worker.terminate()
-                        worker.wait(800)
             except RuntimeError:
                 pass
-        # 封面加载线程刻意不设 parent（book_card._orphan_loaders 持有引用），
-        # 不在上面的对象树里。退出时统一停掉仍在运行的，避免
-        # "QThread: Destroyed while thread is still running" 警告。
-        try:
-            from .book_card import _orphan_loaders
-            for loader in list(_orphan_loaders):
-                try:
-                    if loader.isRunning():
-                        try:
-                            loader.requestInterruption()
-                        except Exception:  # noqa: BLE001
-                            pass
-                        loader.quit()
-                        loader.wait(800)
-                        if loader.isRunning():
-                            loader.terminate()
-                            loader.wait(800)
-                except RuntimeError:
-                    pass
-        except Exception:  # noqa: BLE001
-            pass
-        # 详情/历史/封面墙用的 AsyncCover 也有独立 orphan 集合，同样要停，
-        # 否则退出时若封面仍在下载会报 "QThread: Destroyed while running"。
-        try:
-            from .cover_helper import AsyncCover
-            AsyncCover.stop_all()
-        except Exception:  # noqa: BLE001
-            pass
+        # 孤儿后台线程（书卡封面 / 历史队列封面 / 下载弹窗头图 / 封面超分 /
+        # 分卷目录）都登记在 gui.orphan_threads 里，不在窗口对象树上。
+        # 历史上这里有 5 套各自的 set，收尾时只写了 2 套，漏掉下载弹窗那 3 套
+        # →「打开过下载弹窗再关程序」必然 abort。现在一处收尾全部。
+        # 用 shutdown_all 而不是自己遍历：它先统一 requestInterruption() 再限时
+        # wait，且不 terminate（强杀会丢信号、偶发死锁）。
+        from . import orphan_threads
+        still = orphan_threads.shutdown_all(timeout_ms=1200)
+        if still:
+            from .logutil import log_error
+            log_error(
+                f"关闭窗口时仍有 {still} 个后台线程未退出："
+                + (", ".join(orphan_threads.describe_alive()[:6]) or "未知"),
+                exc=None, tag="exit")
+        # 注：历史记录/队列/封面墙用的 AsyncCover 也已并入同一张登记表，
+        # 上面那次 shutdown_all 已一并收尾，不再单独调 AsyncCover.stop_all()。
+        # 后续依赖收尾（详情封面）必须放在最后、且必须在主 closeEvent 里同步完成。
+        # 曾经的顺序问题：此段跑到一半抛错，后面的 pm.unload_all() / event.accept()
+        # 就执行不到，表现为「点了关闭窗口还在、进程常驻占用 _internal」。
+        # 注：详情区封面用的也是 AsyncCover（已验证登记在同一张表里），
+        # 上面的 shutdown_all 已经等过它；这里的额外等待只为「详情区最后一张
+        # 封面通常最慢」，多给一点余量，失败不影响退出。
         try:
             loader = getattr(self, "_detail_cover_loader", None)
             if loader is not None and loader.isRunning():
+                loader.requestInterruption()
+                loader.quit()
                 loader.wait(800)
+            if loader is not None:
+                from . import orphan_threads
+                orphan_threads.unregister(loader)
+                try:
+                    loader.deleteLater()
+                except RuntimeError:
+                    pass
+        except (RuntimeError, AttributeError):
+            pass
         except Exception:  # noqa: BLE001
             pass
+        # 最后再兜底扫一遍窗口树：views / 插件 / 动态背景可能临时创建线程，
+        # 上面的快照之后新建的线程如果还在跑，销毁窗口时会 abort。
+        # 这些线程都有 parent（挂在对象树上），所以只需 quit + wait，不 terminate。
+        for worker in self.findChildren(QThread):
+            try:
+                if worker.isRunning():
+                    worker.quit()
+                    worker.wait(500)
+            except RuntimeError:
+                pass
+            except Exception:  # noqa: BLE001
+                pass
         self.pm.unload_all()
         event.accept()
         # 兜底：主动请求事件循环退出。PyInstaller 打包后若仍有隐藏窗口/未销毁对象，

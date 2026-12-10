@@ -12,6 +12,28 @@ from .main_window import MainWindow
 from . import render_quality
 
 
+def _shutdown_orphan_threads() -> None:
+    """退出前统一收尾所有无 parent 的后台 QThread（封面/目录/超分等）。
+
+    放在 ``aboutToQuit`` 而非 ``closeEvent``：后者只覆盖「用户点关闭」，
+    系统关机、托盘退出、库式调用都不会走窗口事件。
+
+    超时后仍活着的线程不强杀（强杀会丢信号、偶发死锁），只写日志——
+    随后 ``_hard_exit`` 的 ``os._exit`` 会跳过 GC 与 atexit，进程照样干净退出；
+    日志用于定位是哪个环节的网络请求没退干净。
+    """
+    try:
+        from . import orphan_threads
+        still = orphan_threads.shutdown_all(timeout_ms=1500)
+        if still:
+            from .logutil import log_error
+            names = ", ".join(orphan_threads.describe_alive()[:6]) or "未知"
+            log_error(f"退出时仍有 {still} 个后台线程未结束：{names}",
+                      tag="exit", exc=None)
+    except Exception:  # noqa: BLE001 - 收尾失败不能阻止进程退出
+        pass
+
+
 def main() -> None:
     app = QApplication(sys.argv)
     app.setApplicationName("GUI-novel下载器")
@@ -26,6 +48,17 @@ def main() -> None:
     from .resource_path import plugin_dir
     pm = PluginManager(plugin_dir(), app=None)
     pm.load_all()
+
+    # 退出收尾钩子：必须挂在 aboutToQuit 上，不能只依赖 MainWindow.closeEvent。
+    # 原因：closeEvent 只在「用户关窗口」时触发；以下路径都会绕过它——
+    #   * 系统关机/注销（Qt 走 QApplication.quit）
+    #   * 托盘菜单「退出」直接调 app.quit()
+    #   * 第二个实例请求激活失败后的退出
+    #   * 测试 / 库式调用 app.exec() 后自行 return
+    # 这些路径下仍在联网的封面/目录线程会在线程对象析构时 abort 进程
+    # （"QThread: Destroyed while thread is still running"）。
+    # 统一登记表让这里只需一行，新增线程类型不必再改退出逻辑。
+    app.aboutToQuit.connect(_shutdown_orphan_threads)
 
     # 单实例保护：若已有实例在运行，请求其激活窗口后本进程直接退出，
     # 避免反复双击 exe 累积多个常驻进程、锁定安装目录导致旧版本无法删除。

@@ -25,6 +25,8 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qs, urlparse
 
+from .logutil import log_error
+
 # 明确的 query key（优先级高，兼容七猫与番茄）
 _KEY_PATTERNS = [
     r"[?&](?:id|book[_-]?id|bookId|bid)=(\d{4,})",
@@ -145,8 +147,9 @@ def extract_book_id(text: str) -> str:
             real = resolve_short_link(short.group(0))
             if real:
                 return real
-        except Exception:  # noqa: BLE001 - 离线/网络异常时继续走其它规则
-            pass
+        except Exception as exc:  # noqa: BLE001 - 离线/网络异常时继续走其它规则
+            # 静默跳过会让「粘贴番茄短链识别不出书号」无从排查，留一条诊断
+            log_error("番茄短链解析失败，回退正则提取", exc, tag="book_link")
 
     # 1) 通用 query key（七猫 ?id= / ?bookId= 等）
     for pat in _KEY_PATTERNS:

@@ -16,6 +16,10 @@ from gui.plugin.base import (
     Plugin, PluginMeta, DownloaderBase, DownloadResult, DownloadCancelled,
 )
 from gui.qimao_core import BookSource, build_txt, sanitize_filename
+# 测试契约：插件模块需能取到 QimaoError（历史实现依赖本模块命名空间导出）
+from gui.qimao_core import QimaoError  # noqa: F401
+from gui.volume_export import VolumeExportSpec, export_volumes
+from gui.wenku8_core import wenku8_volumes as _volumes_api
 
 
 # ---- 进程级详情/目录共享缓存 + singleflight（同书重复入队撞车根治）------
@@ -627,268 +631,39 @@ class Wenku8Downloader(DownloaderBase):
 
     def _download_volumes(self, book_id, save_path, fmt, progress_cb,
                           kwargs, mode, selected_volumes):
-        """按卷导出（文库8专属）：全书正文只抓一次，按卷切片写出多个文件。
+        """按卷导出（文库8）：把书源差异塞进 VolumeExportSpec，骨架交给公共引擎。
 
-        - 先 prefetch_book() 一次性并发抓全书详情/目录/正文并写入书源缓存；
-        - 再按目录 vol 分组，对每卷调用 build_txt(start/end) 渲染单卷文件；
-          此时详情/目录/正文全部命中缓存，不会重复发任何网络请求；
-        - 进度：预取 2→40，N 卷平分 40→99，全部成功后统一 100。
+        重构前这里是 264 行与哔哩插件 77% 雷同的复制粘贴实现，任何修 bug 都要
+        改两遍；现在只剩差异声明，流程逻辑见 :mod:`gui.volume_export`。
         """
-        import requests
-        from gui.qimao_core import build_txt as _build_txt
-        from gui.datastore import DataStore
-        from gui.wenku8_core.wenku8_volumes import (
-            group_volumes, select_volumes, volume_filename_template,
-            volume_label,
+        return export_volumes(
+            self._volume_spec(),
+            book_id=book_id, save_path=save_path, fmt=fmt,
+            progress_cb=progress_cb, kwargs=kwargs,
+            mode=mode, selected_volumes=selected_volumes,
+            download_result_cls=DownloadResult,
+            download_cancelled_cls=DownloadCancelled,
+            sanitize_filename=sanitize_filename,
+            volumes_api=_volumes_api,
         )
 
-        title = kwargs.get("title", "") or ""
-        store = DataStore()
-
-        def opt(key, default=None):
-            return kwargs.get(key) or store.settings_get(f"epub_{key}", default)
-
-        chapter_font = opt("chapter_font", "builtin:mashan") or "builtin:mashan"
-        volume_font = opt("volume_font", "builtin:zhimang") or "builtin:zhimang"
-        chapter_color = opt("chapter_color", "") or ""
-        volume_color = opt("volume_color", "") or ""
-        colorize = kwargs.get("colorize_dialogue")
-        if colorize is None:
-            colorize = bool(store.settings_get("epub_colorize_dialogue", True))
-        chapter_hero = kwargs.get("chapter_hero")
-        if chapter_hero is None:
-            chapter_hero = bool(store.settings_get("epub_chapter_hero", False))
-        hero_mode = opt("hero_mode", "rotate") or "rotate"
-        hero_fixed = opt("hero_fixed", "") or ""
-        chapter_tail = kwargs.get("chapter_tail")
-        if chapter_tail is None:
-            chapter_tail = bool(store.settings_get("epub_chapter_tail", False))
-        tail_mode = opt("tail_mode", "rotate") or "rotate"
-        tail_fixed = opt("tail_fixed", "") or ""
-        smart_art = kwargs.get("smart_art")
-        if smart_art is None:
-            smart_art = bool(store.settings_get("epub_smart_art", True))
-
-        source = Wenku8BookSource()
-        session = requests.Session()
-        base_tpl = kwargs.get("filename_template", "") or ""
-
-        def _prefetch_progress(done, total):
-            if progress_cb is not None and total:
-                progress_cb(min(40, 2 + int(done / total * 38)))
-
-        try:
-            detail, catalog, _texts = source.prefetch_book(
-                book_id, session, on_progress=_prefetch_progress)
-        except DownloadCancelled:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False, message=f"文库8分卷导出失败（预取正文）: {exc}",
-            )
-
-        volumes = group_volumes(catalog)
-        chosen = select_volumes(volumes, mode, selected_volumes)
-        if not chosen:
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message="文库8分卷导出失败：未选择任何卷（请至少勾选一卷）",
-            )
-
-        # 严格模式：图和书必须一起成功。预取阶段已多轮尽力下载；只要本次要
-        # 导出的卷里还有图没下下来，就判失败，绝不静默出「没图/缺图」的书。
-        # 关键：只校验「所选卷」范围内的图——仅导出第2卷时不该因未导出的第5卷
-        # 有张图没下下来而整单失败（那张图根本不会进本单任何一卷 EPUB）。
-        scope_texts = []
-        for _vol in chosen:
-            for _ch in _vol.get("chapters", []):
-                _idx = int(_ch.get("index", 0) or 0)
-                if 0 <= _idx < len(_texts):
-                    scope_texts.append(_texts[_idx])
-        missing_imgs = source.missing_images(scope_texts)
-        if missing_imgs:
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message=(f"文库8下载失败：本次要导出的卷里有 {len(missing_imgs)} 张"
-                         f"插图未能下载，图和书必须一起下载成功，本次不出书。"
-                         f"示例：{missing_imgs[0][:120]}"),
-                extra={"images_failed": len(missing_imgs)},
-            )
-
-        # 分卷产物统一收进「书名/」子目录，而不是平铺在保存目录根部。
-        # 只对文库8分卷分支生效——整本下载与其他书源不经过这里。
-        folder_name = sanitize_filename(
-            title or str(detail.get("title") or "") or f"book_{book_id}"
-        ) or f"book_{book_id}"
-        volume_root = os.path.join(save_path, folder_name)
-        created_root = not os.path.isdir(volume_root)
-        try:
-            os.makedirs(volume_root, exist_ok=True)
-        except OSError as exc:
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message=f"文库8分卷导出失败：无法创建分卷文件夹「{folder_name}」：{exc}",
-            )
-
-        n = len(chosen)
-        span = 59.0 / n  # 40 → 99
-        written: list = []
-        failed: list = []
-        # 每卷实时进度明细（供任务队列的可收缩卡片逐卷显示）。全书通用，
-        # 与具体书名/卷名无关；失败卷在 except 分支单独标红。
-        vol_state: list = [{
-            "name": str(v.get("name") or f"第{i + 1}卷"),
-            "chapters": int(v.get("count", 0) or 0),
-            "progress": 0,
-            "status": "waiting",
-        } for i, v in enumerate(chosen)]
-
-        def _report(percent: int) -> None:
-            """上报总进度 + 每卷明细；兼容只接受单参数的旧 progress_cb。"""
-            if progress_cb is None:
-                return
-            try:
-                progress_cb(percent, volumes=vol_state)
-            except TypeError:  # 旧回调签名 progress_cb(p)
-                progress_cb(percent)
-
-        for i, vol in enumerate(chosen):
-
-            def _vol_progress(_p, _base=40 + i * span, _span=span, _i=i):
-                pct = max(0, min(100, int(_p)))
-                vol_state[_i]["progress"] = pct
-                vol_state[_i]["status"] = "downloading" if pct < 100 else "done"
-                _report(min(99, int(_base + (pct / 100.0) * _span)))
-
-            # 标记本卷开始
-            vol_state[i]["status"] = "downloading"
-            vol_state[i]["progress"] = 0
-            _report(min(99, int(40 + i * span)))
-
-            try:
-                # 卷封面：取该卷插图章里的第一张竖图；整卷无图时回退
-                # AI 超分后的清晰封面（而非详情页模糊小图）。
-                cover_bytes = source.volume_cover(
-                    vol.get("chapters", []), _texts, book_id=str(book_id))
-                result = _build_txt(
-                    book_id=str(book_id),
-                    save_path=volume_root,
-                    fmt=fmt,
-                    progress_cb=_vol_progress,
-                    title_hint=title,
-                    author_hint=kwargs.get("author", "") or "",
-                    start_chapter=int(vol["start"]),
-                    end_chapter=int(vol["end"]),
-                    filename_template=volume_filename_template(base_tpl, vol["name"]),
-                    cover_override=cover_bytes,
-                    colorize_dialogue=bool(colorize),
-                    chapter_font=str(chapter_font or ""),
-                    volume_font=str(volume_font or ""),
-                    chapter_color=str(chapter_color or ""),
-                    volume_color=str(volume_color or ""),
-                    chapter_hero=bool(chapter_hero),
-                    hero_mode=str(hero_mode),
-                    hero_fixed=str(hero_fixed),
-                    hero_library="genshin",
-                    chapter_tail=bool(chapter_tail),
-                    tail_mode=str(tail_mode),
-                    tail_fixed=str(tail_fixed),
-                    smart_art=bool(smart_art),
-                    source=source,
-                )
-                written.append({
-                    "name": vol["name"],
-                    "start": vol["start"],
-                    "end": vol["end"],
-                    "count": vol["count"],
-                    "file_path": result.get("file_path", ""),
-                    "chapters": result.get("chapters", 0),
-                    "label": volume_label(vol),
-                })
-                vol_state[i]["progress"] = 100
-                vol_state[i]["status"] = "done"
-                _report(min(99, int(40 + (i + 1) * span)))
-            except DownloadCancelled:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                failed.append(f"{volume_label(vol)}: {exc}")
-                vol_state[i]["status"] = "failed"
-                vol_state[i]["error"] = str(exc)
-                _report(min(99, int(40 + (i + 1) * span)))
-
-        # 严格模式：图和书必须一起成功。任一卷失败（含渲染阶段缺图抛错）即整单
-        # 失败，绝不允许「部分卷成功、部分卷缺图」却返回 success=True。同时清理
-        # 已经写出的半成品，避免留下缺图/缺卷的残缺 EPUB 误导用户。
-        if failed:
-            for _w in written:
-                _p = _w.get("file_path", "")
-                if not _p:
-                    continue
-                try:
-                    if os.path.isdir(_p):
-                        import shutil as _shutil
-                        _shutil.rmtree(_p, ignore_errors=True)
-                    elif os.path.exists(_p):
-                        os.remove(_p)
-                except Exception:  # noqa: BLE001
-                    pass
-            # 文件夹是本次新建的 → 整个清掉（含插图等残留）；原本就存在 →
-            # 只删空文件夹，绝不碰用户此前放在里面的其它文件。
-            try:
-                if created_root:
-                    import shutil as _shutil
-                    _shutil.rmtree(volume_root, ignore_errors=True)
-                elif os.path.isdir(volume_root) and not os.listdir(volume_root):
-                    os.rmdir(volume_root)
-            except Exception:  # noqa: BLE001
-                pass
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message=("文库8下载失败：图和书必须一起成功，本次不出书。"
-                         f"共 {len(failed)} 卷未成功（" + "；".join(failed[:3]) + "）"),
-                extra={"volume_failures": failed,
-                       "volumes_written_discarded": len(written),
-                       "volumes_progress": vol_state},
-            )
-        if not written:
-            return DownloadResult(
-                book_id=str(book_id), title=title or f"book_{book_id}",
-                success=False,
-                message="文库8分卷导出失败：所有卷均未写出",
-            )
-        if progress_cb is not None:
-            progress_cb(100)
-
-        total_chapters = sum(int(v.get("count", 0)) for v in written)
-        fmt_label = {"txt": "TXT", "chapter": "分章TXT", "epub": "EPUB"}.get(fmt, fmt)
-        msg = (f"已按卷导出 {len(written)} 卷，共 {total_chapters} 章"
-               f"（{fmt_label}·文库8，含全部插图）→ 文件夹：{folder_name}")
-        return DownloadResult(
-            book_id=str(book_id),
-            title=title or str(detail.get("title") or f"book_{book_id}"),
-            success=True,
-            file_path=written[0].get("file_path", ""),
-            message=msg,
-            extra={
-                "chapters": total_chapters,
-                "total": len(catalog),
-                "format": fmt,
-                "real": True,
-                "source": "wenku8",
-                "volume_mode": mode,
-                "output_dir": volume_root,
-                "volumes": written,
-                "volumes_progress": vol_state,  # 每卷最终状态，供队列卡片逐卷显示
-                "volume_failures": [],   # 走到这里 failed 必为空（非空已在上方判失败）
-                "images_failed": 0,       # 走到这里缺图必为空（非空已在上方判失败）
-                "author": str(detail.get("author") or kwargs.get("author", "") or ""),
-            },
+    def _volume_spec(self):
+        """文库8 与哔哩分卷导出的真实差异（仅这 6 点）。"""
+        return VolumeExportSpec(
+            source_key="wenku8",
+            source_name="文库8",
+            success_note="，含全部插图",
+            fail_prefix="文库8",
+            strict_images=True,
+            strict_note="图和书必须一起下载成功，本次不出书。",
+            volume_fail_note="图和书必须一起成功，本次不出书。",
+            make_source=Wenku8BookSource,
+            session_of=lambda src: __import__("requests").Session(),
+            volume_cover=lambda src, vol, texts, bid: src.volume_cover(
+                vol.get("chapters", []), texts, book_id=bid),
+            missing_images=lambda src, texts: src.missing_images(texts),
         )
+
 
     def download(self, book_id, save_path, fmt="txt", progress_cb=None, **kwargs):
         # 分卷导出：仅文库8插件内部分支，番茄/七猫插件根本没有这个参数。
@@ -947,7 +722,6 @@ class Wenku8Downloader(DownloaderBase):
                 chapter_hero=bool(chapter_hero),
                 hero_mode=str(hero_mode),
                 hero_fixed=str(hero_fixed),
-                hero_library="genshin",
                 chapter_tail=bool(chapter_tail),
                 tail_mode=str(tail_mode),
                 tail_fixed=str(tail_fixed),

@@ -354,7 +354,6 @@ class FanqieDownloader(DownloaderBase):
                 chapter_hero=bool(chapter_hero),
                 hero_mode=str(hero_mode),
                 hero_fixed=str(hero_fixed),
-                hero_library="genshin",
                 chapter_tail=bool(chapter_tail),
                 tail_mode=str(tail_mode),
                 tail_fixed=str(tail_fixed),

@@ -74,6 +74,7 @@ class LegadoDownloader(DownloaderBase):
     def download(self, book_id, save_path, fmt="txt", progress_cb=None, **kwargs):
         from gui.qimao_core import build_txt
         from gui.datastore import DataStore
+        from gui.volume_export import collect_epub_options
 
         store = DataStore()
         source_store = SourceStore(store)
@@ -88,42 +89,29 @@ class LegadoDownloader(DownloaderBase):
                 success=False, message="没有可用的阅读书源，请先在「阅读书源」页导入书源 JSON",
             )
 
-        def opt(key: str, default=None):
-            return kwargs.get(key) or store.settings_get(f"epub_{key}", default)
-
         title = str(kwargs.get("title") or "")
         author = str(kwargs.get("author") or "")
         source = LegadoBookSource(item.get("data") or {})
+        # EPUB 排版选项统一由 volume_export.collect_epub_options 收敛。
+        # 原先这里手抄了 18 行 opt(...)，与 qimao/wenku8 两个插件的同一段
+        # 各自演化，新增选项时容易只改一处。
+        build_kwargs = collect_epub_options(kwargs, store)
+        build_kwargs.update(
+            book_id=str(book_id),
+            save_path=save_path,
+            fmt=fmt,
+            progress_cb=progress_cb,
+            title_hint=title,
+            author_hint=author,
+            start_chapter=int(kwargs.get("start_chapter") or 0),
+            end_chapter=int(kwargs.get("end_chapter") or 0),
+            filename_template=str(kwargs.get("filename_template") or ""),
+        )
         session = requests.Session()
         try:
             cover = source.cover_bytes(str(book_id), session)
-            result = build_txt(
-                book_id=str(book_id),
-                save_path=save_path,
-                fmt=fmt,
-                progress_cb=progress_cb,
-                title_hint=title,
-                author_hint=author,
-                start_chapter=int(kwargs.get("start_chapter") or 0),
-                end_chapter=int(kwargs.get("end_chapter") or 0),
-                filename_template=str(kwargs.get("filename_template") or ""),
-                colorize_dialogue=bool(kwargs.get(
-                    "colorize_dialogue",
-                    store.settings_get("epub_colorize_dialogue", True))),
-                chapter_font=str(opt("chapter_font", "builtin:mashan") or "builtin:mashan"),
-                volume_font=str(opt("volume_font", "builtin:zhimang") or "builtin:zhimang"),
-                chapter_color=str(opt("chapter_color", "") or ""),
-                volume_color=str(opt("volume_color", "") or ""),
-                chapter_hero=kwargs.get("chapter_hero"),
-                hero_mode=str(kwargs.get("hero_mode") or opt("hero_mode", "rotate") or "rotate"),
-                hero_fixed=str(kwargs.get("hero_fixed") or opt("hero_fixed", "") or ""),
-                chapter_tail=kwargs.get("chapter_tail"),
-                tail_mode=str(kwargs.get("tail_mode") or opt("tail_mode", "rotate") or "rotate"),
-                tail_fixed=str(kwargs.get("tail_fixed") or opt("tail_fixed", "") or ""),
-                smart_art=kwargs.get("smart_art"),
-                source=source,
-                cover_bytes=cover,
-            )
+            build_kwargs.update(source=source, cover_bytes=cover)
+            result = build_txt(**build_kwargs)
         except DownloadCancelled:
             raise
         except Exception as exc:  # noqa: BLE001

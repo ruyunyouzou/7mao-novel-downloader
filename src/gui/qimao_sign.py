@@ -10,7 +10,10 @@
 失效"的隐性故障。本模块把这份逻辑收敛为单一来源，GUI 的搜索 / 详情 / 目录
 与内核下载都从这里取。
 
-CLI 侧的 ``SLQimao`` 保持原样（不参与打包），以保证命令行版本行为不变。
+CLI 侧的 ``SLQimao`` 仍在仓库中，且 **会被一起打包**——``build.spec`` 的
+``hiddenimports`` 显式 ``collect_submodules("SLQimao")``，因为 GUI 搜索链路
+（``gui.api`` / ``gui.workers``）直接 ``from SLQimao.book import Book``。
+（历史文档曾称它被排除在发行包外，与 ``build.spec`` 的实际行为矛盾，已更正。）
 
 算法：参数按 key 字典序拼接成 ``k1=v1k2=v2...``，末尾追加 ``SIGN_KEY``，
 取 MD5 十六进制摘要作为 ``sign``。

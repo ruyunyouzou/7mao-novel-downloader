@@ -18,11 +18,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import render_quality
+from . import orphan_threads as _orphan_threads
 from .style import BG_CARD, BORDER, TEXT, TEXT_DIM, ACCENT, ACCENT_DARK, WARN
 
 # 换一批时若封面线程尚未结束，保留引用直到线程结束，
 # 避免销毁仍在运行的 QThread 导致进程崩溃。
-_orphan_loaders = set()
+# 已收敛到 gui.orphan_threads 统一登记（原先每个模块各造一套 set，
+# 退出收尾时漏掉了下载弹窗那三套）。这里保留别名仅为兼容既有测试与旧引用。
+_orphan_loaders = _orphan_threads.registry_set()
 
 #: 深浅两套「书」字占位图缓存。搜索结果换一批 / 换书源时卡片会整体重建，
 #: 占位图内容固定，没必要每张卡片都重新走一遍 QImage + QPainter 绘制。
@@ -88,8 +91,32 @@ def _intro_text(intro: str) -> str:
 
 
 def _release_loader(loader: CoverLoader) -> None:
-    _orphan_loaders.discard(loader)
+    _orphan_threads.unregister(loader)
     loader.deleteLater()
+
+
+def wait_orphan_loaders(timeout_ms: int = 1200) -> int:
+    """退出/重建窗口前统一收尾孤儿封面线程，返回仍在运行的数量。
+
+    为什么需要：封面线程刻意不设 parent（卡片销毁时不能连带杀掉），只靠
+    全局登记表持有引用。若宿主在它们跑完前就被销毁（退出程序、重建主窗口），
+    Qt 会在对象析构时直接 abort——用户侧表现为「关窗口后进程崩溃/残留」。
+
+    实现已迁移到 ``gui.orphan_threads.shutdown_all``（同一处收尾所有孤儿线程，
+    不再区分封面/目录/超分）。此函数保留原名，供既有调用方与测试使用。
+    """
+    if alive_now := _orphan_threads.alive():
+        for loader in alive_now:
+            try:
+                loader.requestInterruption()
+                loader.quit()
+            except RuntimeError:
+                pass
+            try:
+                loader.wait(max(0, int(timeout_ms)))
+            except RuntimeError:
+                pass
+    return len(_orphan_threads.alive())
 
 
 class CoverLoader(QThread):
@@ -97,10 +124,15 @@ class CoverLoader(QThread):
 
     loaded = Signal(str, QImage)  # url, image
 
-    def __init__(self, url: str, app_aid: str = "", title: str = "") -> None:
+    def __init__(self, url: str, app_aid: str = "", title: str = "",
+                 timeout: int = 6) -> None:
         # 不设 parent：宿主卡片销毁时不要连带销毁可能仍在运行的线程
         super().__init__()
         self.url = str(url or "")
+        # 单张封面的网络超时（秒）。封面是「有更好、没有就占位图」的锦上添花
+        # 资源，不该按接口标准 10 秒等；底层失败后还会再走一遍指纹兜底，
+        # 10 秒起步会让慢网络下几十张卡片一直挂着、退出也收不干净。
+        self.timeout = int(timeout)
         # 文库8 App API 封面是 POST + base64 表单返回的二进制图片，
         # 不是普通 HTTP URL。搜索结果只带 aid，封面由这里异步补齐，
         # 避免为了封面拖慢搜索线程。
@@ -110,11 +142,15 @@ class CoverLoader(QThread):
         # 从创建起就纳入全局追踪：结束时自动释放；程序退出时由主窗口统一停止。
         # 否则卡片被 deleteLater 后，运行中的线程随即被 GC 销毁，触发
         # "QThread: Destroyed while thread is still running" 警告。
-        _orphan_loaders.add(self)
+        _orphan_threads.register(self)
         self.finished.connect(lambda l=self: _release_loader(l))
 
     def run(self) -> None:
         try:
+            # 退出流程已开始时直接放弃：Qt 的 requestInterruption 在 start() 前
+            # 发出的请求会被重置，所以先消费一次待中断名单。
+            if _orphan_threads.take_pending_interrupt(self):
+                return
             # 文库8（无论是否带 app_aid）优先取 Bangumi 官方高清大图，
             # 未命中再回退原通道（图片直链 / App API 二进制接口）。
             aid = self.app_aid
@@ -147,7 +183,9 @@ class CoverLoader(QThread):
             if not self.url or self.isInterruptionRequested():
                 return
             from .cover_helper import fetch_cover_smart
-            raw = fetch_cover_smart(self.url, self.title)
+            # 用实例上的 timeout（默认 6 秒），而不是底层默认的 10 秒：
+            # 底层失败后还会再走一遍指纹兜底，长超时会翻倍。
+            raw = fetch_cover_smart(self.url, self.title, timeout=self.timeout)
             if self.isInterruptionRequested():
                 return
             img = QImage.fromData(raw) if raw else QImage()
@@ -339,7 +377,8 @@ class BookCard(QFrame):
         if self._cover_img is not None and not self._cover_img.isNull():
             self._set_cover_pixmap(self._cover_img)
             return
-        global _PLACEHOLDER_COVERS
+        # 只读不改 _PLACEHOLDER_COVERS，不需要 global（旧代码声明了却从未赋值）。
+        # 缓存写入在后面用下标赋值完成，dict 原地修改无需 global 声明。
         dpr = render_quality.device_scale()
         key = (self._dark, dpr)
         pm = _PLACEHOLDER_COVERS.get(key)

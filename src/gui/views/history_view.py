@@ -146,6 +146,7 @@ class HistoryView(QWidget):
         btn_specs = [
             ("btn_retry", "hist.retry_failed", "liyue", False, self.retry_selected_failed),
             ("btn_export", "hist.export_csv", "fontaine", False, self.export_csv),
+            ("btn_remove", "hist.remove_selected", "sumeru", True, self.remove_selected),
             ("btn_clear", "hist.clear", "inazuma", True, self.clear_all),
         ]
         for attr, key, nation, danger, cb in btn_specs:
@@ -314,6 +315,23 @@ class HistoryView(QWidget):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "导出失败", str(exc))
 
+    def remove_selected(self) -> None:
+        """删除当前选中的单条历史记录（此前 datastore 有 history_remove 却无入口）。"""
+        if not self._selected_id:
+            QMessageBox.information(self, tr("common.tip"), tr("hist.select_record"))
+            return
+        rec = next((r for r in self._records if r.get("id") == self._selected_id), None)
+        name = str((rec or {}).get("title", "") or "")
+        if QMessageBox.question(
+            self, tr("common.confirm"),
+            tr("hist.confirm_remove_body", title=name),
+            QMessageBox.Yes | QMessageBox.No,
+        ) != QMessageBox.Yes:
+            return
+        if self.store.history_remove(self._selected_id):
+            self._selected_id = ""
+            self.refresh()
+
     def clear_all(self) -> None:
         if QMessageBox.question(
             self, tr("common.confirm"), tr("hist.confirm_clear_body"),
@@ -333,6 +351,9 @@ class HistoryView(QWidget):
         a.triggered.connect(self.retry_selected_failed)
         a = menu.addAction(tr("hist.export_csv"))
         a.triggered.connect(self.export_csv)
+        menu.addSeparator()
+        a = menu.addAction(tr("hist.remove_selected"))
+        a.triggered.connect(self.remove_selected)
         menu.exec(pos)
 
     def _show_context_menu(self, pos) -> None:
