@@ -111,7 +111,14 @@ class FlowGradientWidget(QWidget):
     def _window_active() -> bool:
         try:
             from PySide6.QtWidgets import QApplication
-            wins = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
+            try:
+                import shiboken6
+                valid = shiboken6.isValid
+            except Exception:  # noqa: BLE001
+                valid = lambda _o: True  # noqa: E731
+            # 悬垂顶层窗口上访问 isVisible() 会段错误，先校验 C++ 对象存活
+            wins = [w for w in QApplication.topLevelWidgets()
+                    if valid(w) and w.isVisible()]
             if not wins:
                 return True
             return any(not w.isMinimized() for w in wins)

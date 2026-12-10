@@ -53,7 +53,10 @@ class _FollowWorker(QThread):
         try:
             if self.fmt == "txt":
                 r = follow_txt(self.rec, self.file_path, self._progress)
-                new_total = r["total"] if r.get("changed") else self.rec.get("last_chapter", 0)
+                # 用「本地已连续到第几章」而不是线上总数推进 last_chapter：
+                # 若中途有章节抓取失败，绝不能把它算成已下载（否则永久丢章）。
+                new_total = r.get("new_total", self.rec.get("last_chapter", 0)) \
+                    if r.get("changed") else self.rec.get("last_chapter", 0)
             else:
                 # EPUB/分章：重建整本（缓存 ZIP 含全书，保证排版一致）
                 import os as _os

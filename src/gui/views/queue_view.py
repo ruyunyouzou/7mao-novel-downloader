@@ -702,7 +702,7 @@ class QueueView(QWidget):
 
         self.vol_page_prev = QPushButton("上一页")
         self.vol_page_prev.setObjectName("queueVolPageBtn")
-        self.vol_page_prev.setToolTip("查看前一组分卷")
+        self.vol_page_prev.setToolTip(tr("queue.vol_prev"))
         self.vol_page_prev.setStyleSheet("padding: 0px 6px; font-size: 10px;")
         self.vol_page_label = QLabel("1/1")
         self.vol_page_label.setObjectName("queueVolPanelPage")
@@ -710,7 +710,7 @@ class QueueView(QWidget):
         self.vol_page_label.setMinimumWidth(40)
         self.vol_page_next = QPushButton("下一页")
         self.vol_page_next.setObjectName("queueVolPageBtn")
-        self.vol_page_next.setToolTip("查看后一组分卷")
+        self.vol_page_next.setToolTip(tr("queue.vol_next"))
         self.vol_page_next.setStyleSheet("padding: 0px 6px; font-size: 10px;")
         for btn in (self.vol_page_prev, self.vol_page_next):
             btn.setFixedHeight(20)
@@ -719,7 +719,7 @@ class QueueView(QWidget):
 
         self.vol_panel_toggle = QPushButton("收起 ▲")
         self.vol_panel_toggle.setObjectName("queueVolPageBtn")
-        self.vol_panel_toggle.setToolTip("收起/展开分卷明细")
+        self.vol_panel_toggle.setToolTip(tr("queue.vol_toggle"))
         self.vol_panel_toggle.setStyleSheet("padding: 0px 6px; font-size: 10px;")
         self.vol_panel_toggle.setFixedHeight(20)
         self.vol_panel_toggle.clicked.connect(self._vol_panel_toggle_collapse)

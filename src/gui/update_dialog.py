@@ -462,7 +462,14 @@ class UpdateDialog(QDialog):
             w = w.parent() if hasattr(w, "parent") else None
         # 兜底：遍历顶层窗口
         from PySide6.QtWidgets import QApplication
+        try:
+            import shiboken6
+            valid = shiboken6.isValid
+        except Exception:  # noqa: BLE001
+            valid = lambda _o: True  # noqa: E731
         for top in QApplication.topLevelWidgets():
+            if not valid(top):
+                continue
             if hasattr(top, "_force_quit"):
                 return top
         return None

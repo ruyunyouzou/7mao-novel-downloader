@@ -47,7 +47,18 @@ def current_dark_theme() -> bool:
         value = app.property("gui_dark_theme")
         if value is not None:
             return bool(value)
+        # topLevelWidgets() 可能仍包含「Python 包装还在、C++ 对象已析构」的
+        # 悬垂顶层窗口（窗口关闭/删除后、事件循环尚未回收时）。直接 hasattr
+        # 访问会触发段错误（实测：多个测试先后建/销主窗口后批量运行必崩）。
+        # 用 shiboken6.isValid 先确认 C++ 对象存活再读属性。
+        try:
+            import shiboken6
+            valid = shiboken6.isValid
+        except Exception:  # noqa: BLE001
+            valid = lambda _o: True  # noqa: E731 - 兜底：无 shiboken 时退回旧行为
         for w in app.topLevelWidgets():
+            if not valid(w):
+                continue
             if hasattr(w, "_dark_theme"):
                 return bool(w._dark_theme)
     return True

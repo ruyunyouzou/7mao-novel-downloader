@@ -1476,7 +1476,7 @@ class MainWindow(QMainWindow):
         short = "哔哩搜索需要先完成验证，请点击顶部「哔哩验证」"
         try:
             if hasattr(self, "result_title"):
-                self.result_title.setText("搜索提示")
+                self.result_title.setText(tr("status.search_hint"))
             if hasattr(self, "result_hint"):
                 self.result_hint.setText(message)
             if hasattr(self, "detail_text"):
@@ -2565,9 +2565,9 @@ class MainWindow(QMainWindow):
             if hasattr(self, "detail_download_btn"):
                 self.detail_download_btn.setEnabled(False)
             if hasattr(self, "result_title"):
-                self.result_title.setText("正在搜索…")
+                self.result_title.setText(tr("status.searching"))
             if hasattr(self, "result_hint"):
-                self.result_hint.setText("正在搜索，请稍候…")
+                self.result_hint.setText(tr("status.searching_wait"))
         except Exception:  # noqa: BLE001 - 清理失败不应阻断搜索本身
             pass
 

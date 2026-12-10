@@ -92,7 +92,16 @@ def refresh_fonts() -> None:
     app = QGuiApplication.instance()
     if app is not None:
         _apply_font_strategy(app, QFont)
+        try:
+            import shiboken6
+            valid = shiboken6.isValid
+        except Exception:  # noqa: BLE001
+            valid = lambda _o: True  # noqa: E731
         for widget in app.topLevelWidgets():
+            # 悬垂顶层窗口（C++ 已析构但 Python 包装还在）上调 update() 会段错误，
+            # 不是 Python 异常、try/except 兜不住，必须先校验对象存活。
+            if not valid(widget):
+                continue
             try:
                 widget.update()
             except Exception:  # noqa: BLE001

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from .user_agents import DESKTOP_CHROME_124
 from . import bili_core
+from .i18n import tr
 
 _BASE = "https://www.bilinovel.net"
 
@@ -257,7 +258,7 @@ class BiliVerifyDialog(QDialog):
         self._last_url = ""
         self._last_html = ""
         self._auto_finish_scheduled = False
-        self.setWindowTitle("哔哩轻小说验证")
+        self.setWindowTitle(tr('bili_verify.title'))
         self.setMinimumSize(940, 680)
 
         root = QVBoxLayout(self)
@@ -272,7 +273,7 @@ class BiliVerifyDialog(QDialog):
 
         bar = QHBoxLayout()
         self.search_edit = QLineEdit("", self)
-        self.search_edit.setPlaceholderText("输入书名 / 作者 / 标签")
+        self.search_edit.setPlaceholderText(tr('bili_verify.search_ph'))
         self.search_btn = QPushButton("搜索", self)
         self.retry_btn = QPushButton("重试加载", self)
         self.done_btn = QPushButton("我已完成验证", self)
@@ -358,12 +359,10 @@ class BiliVerifyDialog(QDialog):
         if self._done or self._auto_finish_scheduled or not self._verify_cookie_found:
             return
         if not can_confirm_verify(self._last_url, self._last_html, True):
-            self.status.setText(
-                "已收到站点下发的验证凭证，但它还不足以确认通过；"
-                "请完成图片验证码、看到搜索结果后点「我已完成验证」。")
+            self.status.setText(tr('bili_verify.got_cred_only'))
             return
         self._auto_finish_scheduled = True
-        self.status.setText("已识别到验证通过，正在关闭…")
+        self.status.setText(tr('bili_verify.passed_closing'))
         QTimer.singleShot(600, self._finish)
 
     def _on_loaded(self, ok: bool) -> None:
@@ -371,9 +370,7 @@ class BiliVerifyDialog(QDialog):
             return
         self._load_timer.stop()
         if not ok:
-            self.status.setText(
-                "页面加载失败。请点「重试加载」并检查网络；"
-                "若你已在浏览器中完成验证，也可点「我已完成验证」。")
+            self.status.setText(tr('bili_verify.load_failed'))
             return
         # 非 HttpOnly Cookie 的补充兜底；HttpOnly 验证 Cookie 由
         # _prime_existing_cookies() 从 cookieStore 载入（document.cookie 读不到）
@@ -404,12 +401,11 @@ class BiliVerifyDialog(QDialog):
         except Exception:  # noqa: BLE001
             self._last_url = ""
         if bili_core.is_captcha_page(text):
-            self.status.setText("请在页面中输入图片验证码完成验证。")
+            self.status.setText(tr('bili_verify.need_captcha'))
         elif bili_core.is_search_page(self._last_url):
-            self.status.setText("已在搜索页。若已通过验证码看到结果，请点「我已完成验证」。")
+            self.status.setText(tr('bili_verify.on_results'))
         else:
-            self.status.setText(
-                "请在浏览器中搜索任意关键词并完成图片验证码，然后点「我已完成验证」。")
+            self.status.setText(tr('bili_verify.guide_search'))
         # 验证码页加载完时若 Cookie 早已写入，这里仍然拦住；用户过完验证码
         # 跳到结果页后，下一次 loadFinished 会走到这里并自动放行。
         self._try_auto_finish()
@@ -425,12 +421,10 @@ class BiliVerifyDialog(QDialog):
         if self._done:
             return
         if can_confirm_verify(url, html, self._verify_cookie_found):
-            self.status.setText("验证成功，正在关闭…")
+            self.status.setText(tr('bili_verify.success_closing'))
             self._finish()
         else:
-            self.status.setText(
-                "尚未检测到验证通过：请先在浏览器中搜索关键词并完成图片验证码，"
-                "确认看到搜索结果后再点「我已完成验证」。")
+            self.status.setText(tr('bili_verify.not_yet'))
 
     def _finish(self) -> None:
         if self._done:
@@ -443,7 +437,7 @@ class BiliVerifyDialog(QDialog):
     def _do_search(self) -> None:
         kw = self.search_edit.text().strip()
         if not kw:
-            self.status.setText("请输入关键词")
+            self.status.setText(tr('bili_verify.need_keyword'))
             return
         self.status.setText(f"正在搜索「{kw}」… 若出现验证码请输入")
         self._load_url = bili_core.build_search_url(self.base, kw, 1)
@@ -454,7 +448,7 @@ class BiliVerifyDialog(QDialog):
         """重新加载当前页面（白屏 / 加载失败后的手动恢复入口）。"""
         if self._done:
             return
-        self.status.setText("正在重新加载…")
+        self.status.setText(tr('bili_verify.reloading'))
         self.view.setUrl(QUrl(self._load_url))
         self._load_timer.start(30000)
 
@@ -462,9 +456,7 @@ class BiliVerifyDialog(QDialog):
         """加载超时：给可见提示，让用户重试或检查网络，不再静默白屏。"""
         if self._done:
             return
-        self.status.setText(
-            "页面加载超时（30 秒）。请检查网络后点「重试加载」；"
-            "若反复白屏，可确认 www.bilinovel.net 是否可访问。完成后点「我已完成验证」。")
+        self.status.setText(tr('bili_verify.timeout'))
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._done = True

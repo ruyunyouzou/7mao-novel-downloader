@@ -116,6 +116,11 @@ def follow_txt(rec: Dict[str, Any], path: str,
         tiered = False
         txt_heading_lines = None
     prev = catalog[local_total - 1] if local_total > 0 else None
+    # 关键：必须以「连续成功的前缀」推进 last_chapter，不能因为后面章节成功就
+    # 把中间失败的章一起算成已下载——否则那一章永久丢失、下次追更也补不回来。
+    # 因此遇到第一处失败/空正文就停止追加（不跳过继续写后面的章），
+    # 保证本地文件始终是「前 N 章完整、无跳号」，下次从断点继续即可补齐。
+    first_error = ""
     # 七猫：缓存 ZIP + AES 解密；番茄：官网正文 + 字体解密；追加逻辑完全共用
     with source.context(bid, session, cb) as ctx, open(path, "a", encoding="utf-8") as f:
             for ch in new_catalog:
@@ -123,9 +128,11 @@ def follow_txt(rec: Dict[str, Any], path: str,
                     text = source.chapter_text(ctx, ch, session, cb)
                 except Exception as exc:  # noqa: BLE001
                     logger.error(f"追更取章失败 {ch['id']}", exc=exc, tag="follow")
-                    continue
+                    first_error = first_error or f"{ch.get('title') or ch['id']}: {exc}"
+                    break
                 if not text:
-                    continue
+                    first_error = first_error or f"{ch.get('title') or ch['id']}: 正文为空"
+                    break
                 heads = ""
                 if tiered and txt_heading_lines is not None:
                     heads = txt_heading_lines([ch], 0, prev)
@@ -134,6 +141,12 @@ def follow_txt(rec: Dict[str, Any], path: str,
                 appended += 1
     if progress_cb:
         progress_cb(100)
-    # 更新文件头部的章数标记（追加模式仅在末尾追加，总数写进单独的 sidecar 由 DataStore 记录）
+    # new_total = 本地已连续到第几章（供 last_chapter 使用）；total 仍是线上总数。
+    new_total = local_total + appended
+    if first_error:
+        msg = f"已追加 {appended} 章，第 {new_total + 1} 章起抓取失败，下次追更会重试（{first_error}）"
+    else:
+        msg = f"已追加 {appended} 章"
     return {"changed": appended > 0, "appended": appended,
-            "total": remote_total, "message": f"已追加 {appended} 章"}
+            "total": remote_total, "new_total": new_total,
+            "message": msg}

@@ -106,7 +106,14 @@ class AnimatedBackground(QWidget):
         """是否有可见且未最小化的顶层窗口（最小化时停绘，避免后台耗 CPU）。"""
         try:
             from PySide6.QtWidgets import QApplication
-            wins = [w for w in QApplication.topLevelWidgets() if w.isVisible()]
+            try:
+                import shiboken6
+                valid = shiboken6.isValid
+            except Exception:  # noqa: BLE001
+                valid = lambda _o: True  # noqa: E731
+            # 悬垂顶层窗口上访问 isVisible() 会段错误，先校验 C++ 对象存活
+            wins = [w for w in QApplication.topLevelWidgets()
+                    if valid(w) and w.isVisible()]
             if not wins:
                 # 尚无顶层窗口（构建期/offscreen）：放行，避免背景永远不启动
                 return True

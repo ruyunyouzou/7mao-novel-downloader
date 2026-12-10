@@ -226,7 +226,7 @@ def test_dialog_fixed_fmt_locks_epub() -> None:
         dlg.deleteLater()
 
 
-def test_gui_rule_page_adds_and_queues_epubs(messy_epub: Path, monkeypatch) -> None:
+def test_gui_rule_page_adds_and_queues_epubs(messy_epub: Path, monkeypatch, tmp_path: Path) -> None:
     """独立导航页：添加 EPUB → 入队重建（只做 EPUB，选项透传）。"""
     from gui.datastore import DataStore
     from gui.views.gui_rule_view import GuiRuleView
@@ -244,7 +244,8 @@ def test_gui_rule_page_adds_and_queues_epubs(messy_epub: Path, monkeypatch) -> N
 
     class FakeMainWindow:
         def __init__(self):
-            self.store = DataStore()
+            # 隔离：不能读写真实 ~/.qimao_gui/，避免用户本地设置污染断言
+            self.store = DataStore(str(tmp_path / 'store'))
             self.queue_view = FakeQueue()
             self.tabs = FakeTabs()
 
@@ -316,7 +317,7 @@ def test_gui_rule_page_theme_and_retranslate(tmp_path: Path) -> None:
         view.deleteLater()
 
 
-def test_gui_rule_plugin_declares_nav() -> None:
+def test_gui_rule_plugin_declares_nav(tmp_path: Path) -> None:
     """插件注册独立导航页，并声明 nav.gui_rule 键。"""
     from gui.datastore import DataStore
     from gui.plugin.base import NAV_KEY_PROPERTY
@@ -324,7 +325,8 @@ def test_gui_rule_plugin_declares_nav() -> None:
 
     class FakeMainWindow:
         def __init__(self):
-            self.store = DataStore()
+            # 隔离：不能读写真实 ~/.qimao_gui/，避免用户本地设置污染断言
+            self.store = DataStore(str(tmp_path / 'store'))
 
     mw = FakeMainWindow()
     views = GuiRulePlugin().register_tabs(mw)
@@ -582,6 +584,7 @@ def test_dialog_initial_cover_shows_hero_and_preview(tmp_path: Path) -> None:
 
 
 def test_gui_rule_page_passes_original_cover_to_dialog(
+    tmp_path: Path,
         messy_epub: Path, monkeypatch) -> None:
     """独立页打开规则设置时，把轻量提取出的原书封面交给对话框。"""
     from PySide6.QtCore import Qt
@@ -612,7 +615,8 @@ def test_gui_rule_page_passes_original_cover_to_dialog(
 
     class FakeMainWindow:
         def __init__(self):
-            self.store = DataStore()
+            # 隔离：不能读写真实 ~/.qimao_gui/，避免用户本地设置污染断言
+            self.store = DataStore(str(tmp_path / 'store'))
             self.queue_view = None
             self.tabs = None
 
@@ -665,7 +669,8 @@ def test_gui_rule_options_are_per_book(messy_epub: Path, tmp_path: Path,
 
     class FakeMainWindow:
         def __init__(self):
-            self.store = DataStore()
+            # 隔离：不能读写真实 ~/.qimao_gui/，避免用户本地设置污染断言
+            self.store = DataStore(str(tmp_path / 'store'))
             self.queue_view = FakeQueue()
             self.tabs = FakeTabs()
 
