@@ -668,13 +668,20 @@ class CalibreView(QWidget):
     def _on_books(self, books: List[BookEntry]) -> None:
         self.progress.setValue(100)
         self.books = books
-        self.table.setRowCount(len(books))
-        for r, b in enumerate(books):
-            vals = [b.title, b.authors, b.format_text]
-            for c, v in enumerate(vals):
-                item = QTableWidgetItem(str(v))
-                item.setData(Qt.UserRole, r)
-                self.table.setItem(r, c, item)
+        # Calibre 书库动辄几千上万本：逐格 setItem 会让表格每格都重排/重绘，
+        # 主线程连续建 N×3 个 QTableWidgetItem 期间整窗冻结（Windows「未响应」）。
+        # 关闭更新直到全部填充完再一次性刷新，实测大列表耗时大幅下降。
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(books))
+            for r, b in enumerate(books):
+                vals = [b.title, b.authors, b.format_text]
+                for c, v in enumerate(vals):
+                    item = QTableWidgetItem(str(v))
+                    item.setData(Qt.UserRole, r)
+                    self.table.setItem(r, c, item)
+        finally:
+            self.table.setUpdatesEnabled(True)
         # 统计卡
         self.stat_total.findChild(QLabel, "num").setText(str(len(books)))
         n_epub = sum(1 for b in books if any(f.lower() == ".epub" for f in b.formats))

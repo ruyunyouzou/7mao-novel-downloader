@@ -2370,9 +2370,17 @@ class MainWindow(QMainWindow):
             page = self.tabs.widget(index) if hasattr(self, "tabs") else None
             if page is not None and page is self.shelf_view:
                 self._flush_shelf_progress()
+        page = self.tabs.widget(index) if hasattr(self, "tabs") else None
+        # 微信读书仪表盘同步来的笔记本数据：此前为省事在同步时无条件重绘，
+        # 几百本书会在用户停留微信读书页时把主线程卡死（「未响应」）。
+        # 改为切到笔记本页才补渲染。
+        note_view = getattr(self, "notebook_view", None)
+        if page is not None and page is note_view:
+            flush = getattr(note_view, "flush_pending_books", None)
+            if callable(flush):
+                flush()
         if not getattr(self, "_settings_lang_dirty", False):
             return
-        page = self.tabs.widget(index) if hasattr(self, "tabs") else None
         if page is not None:
             if page.objectName() == "settingsPage":
                 self._rebuild_setting_hosts()

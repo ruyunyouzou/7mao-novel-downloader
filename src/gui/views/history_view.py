@@ -12,7 +12,7 @@ import csv
 import re
 from typing import Any, Dict, List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QScrollArea, QFrame, QLabel,
     QLineEdit, QPushButton, QComboBox, QMenu, QMessageBox, QStackedWidget,
@@ -117,6 +117,12 @@ class HistoryView(QWidget):
         self._records: List[Dict[str, Any]] = []
         self._cards: Dict[str, HistoryCard] = {}
         self._selected_id = ""
+        # 搜索防抖：历史页虽复用了卡片，但每敲一字仍要遍历全部记录 + 更新
+        # 所有卡片。大量历史时连续输入会卡主线程，统一延迟 200ms 合并。
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(200)
+        self._filter_timer.timeout.connect(self._apply_filter)
         self._build_ui()
         self.refresh()
 
@@ -129,7 +135,7 @@ class HistoryView(QWidget):
         bar.setSpacing(8)
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("hist.filter"))
-        self.search_edit.textChanged.connect(self._apply_filter)
+        self.search_edit.textChanged.connect(self._on_search_changed)
         bar.addWidget(self.search_edit)
 
         self.result_combo = QComboBox()
@@ -222,6 +228,10 @@ class HistoryView(QWidget):
     def refresh(self) -> None:
         self._records = self.store.history_all()
         self._apply_filter()
+
+    def _on_search_changed(self, _text: str = "") -> None:
+        """搜索输入防抖：200ms 内连续按键只筛一次。"""
+        self._filter_timer.start(200)
 
     def _apply_filter(self) -> None:
         keyword = self.search_edit.text().strip().lower()

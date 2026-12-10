@@ -104,3 +104,27 @@ def test_非字典条目不会让统计白屏():
     assert s["book_opens"] == 1
     assert s["shelf_books"] == 1
     assert s["total_words"] == 10000
+
+
+def test_中文数字字数要解析成整数():
+    """「十二万字」曾因正则只认 [\\d.] 被算成 0，「一万二」曾被算成 10002。
+
+    中文计数的三类位置语义必须都正确：数字+单位=乘法、数字+更小单位=累加、
+    数字+裸数字=按位累加（「十二」=12，「一万二」=12000）。
+    """
+    from gui.stats_core import _words_to_int
+    cases = {
+        "一万字": 10000, "十二万字": 120000, "十九万": 190000,
+        "十万字": 100000, "一万二": 12000, "两千三百字": 2300,
+        "一百零八字": 108, "一千零一十": 1010, "三千字": 3000,
+        "五百字": 500, "两百字": 200, "一亿两千万字": 120000000,
+        "三亿": 300000000,
+    }
+    for text, want in cases.items():
+        assert _words_to_int(text) == want, f"{text} 应为 {want}，实际 {_words_to_int(text)}"
+
+
+def test_中文数字字数会计入累计():
+    shelf = [{"words_num": "十二万字"}, {"words_num": "一万二"}]
+    s = build_stats(_Store([], shelf=shelf))
+    assert s["total_words"] == 120000 + 12000

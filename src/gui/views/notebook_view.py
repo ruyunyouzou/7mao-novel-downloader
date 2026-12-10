@@ -687,6 +687,7 @@ class NotebookView(QWidget):
         self.books: List[Dict[str, Any]] = []
         self._worker: Optional[NotebooksWorker] = None
         self._export_worker: Optional[ExportWorker] = None
+        self._pending_render = False  # 外部同步来数据但本页不可见时，延后渲染
         _sync_palette(store)  # 先按主程序主题生成配色，再构建 UI
         self._build_ui()
         self.apply_colors()
@@ -843,9 +844,31 @@ class NotebookView(QWidget):
         self.btn_export.setEnabled(bool(self.books))
 
     def apply_external_books(self, books: List[Dict[str, Any]]) -> None:
-        """微信读书仪表盘刷新后实时联动：无网络请求，直接拿共享数据重绘。"""
-        self.set_books(books)
-        self.status_lbl.setText(f"✓ 已与微信读书同步：{len(books)} 本有笔记的书")
+        """微信读书仪表盘刷新后联动：只更新数据 + 状态，**仅在本页可见时重绘**。
+
+        历史缺陷（微信读书页「未响应」）：无论用户是否打开笔记本页，每次仪表盘
+        同步完成都会走到这里重建整个卡片网格——为每本书新建 NotebookCard 和
+        CoverThumb（各带一个封面加载线程）。几百本书时主线程连续建几百个控件，
+        用户在微信读书页就莫名其妙卡死，Windows 标题栏出现「未响应」。
+        现在把数据缓存下来，只有真正切到本页时才渲染（见 flush_pending_books）。
+        """
+        self.books = books or []
+        self._shown_count = len(self.books)
+        self.count_lbl.setText(tr("nb.books", n=self._shown_count))
+        self.btn_export.setEnabled(bool(self.books))
+        self.status_lbl.setText(f"✓ 已与微信读书同步：{len(self.books)} 本有笔记的书")
+        self._pending_render = True
+        # 本页可见才立即渲染；否则等用户切过来再渲染（懒加载）
+        if self.isVisible():
+            self._render_grid(self.books)
+            self._pending_render = False
+
+    def flush_pending_books(self) -> None:
+        """切到本页时补渲染仪表盘同步过来的数据（若尚未渲染）。"""
+        if not getattr(self, "_pending_render", False):
+            return
+        self._pending_render = False
+        self._render_grid(self.books)
 
     def _render_grid(self, books: List[Dict[str, Any]]) -> None:
         # 清空旧卡片（安全释放封面线程）；同步移除避免无事件循环时残留叠加

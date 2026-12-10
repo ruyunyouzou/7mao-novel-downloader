@@ -128,3 +128,94 @@ def test_webdav恢复只重建内存而不动磁盘内容():
     # 重建后应与磁盘一致
     ds.__init__(ds.base_dir)
     assert [e["book_id"] for e in ds.shelf_all()] == ["new"]
+
+
+def test_原子写并发不互相踩同一临时文件(tmp_path):
+    """临时文件名曾只用 os.getpid()，同进程多线程写同一文件会共用同一 tmp。
+
+    两个文件句柄各自维护写偏移、交错覆盖，replace 出来的 JSON 半截 A 半截 B，
+    解析直接报 JSONDecodeError；后到的线程还会因 tmp 已被 replace 而写入失败。
+    实测 8 线程并发 8/8 失败且文件损坏。
+    """
+    import json
+    import threading
+    from gui.datastore import DataStore
+
+    target = tmp_path / "race.json"
+    errors = []
+
+    def writer(idx):
+        data = [{"i": idx, "n": n} for n in range(300)]
+        for _ in range(15):
+            if not DataStore._atomic_write(str(target), data):
+                errors.append(f"线程 {idx} 写入失败")
+                return
+            try:
+                with open(target, encoding="utf-8") as f:
+                    got = json.load(f)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"线程 {idx} 读回失败: {exc!r}")
+                return
+            if len(got) != 300:
+                errors.append(f"线程 {idx} 条数 {len(got)} 不等于 300")
+                return
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    assert not [f for f in os.listdir(tmp_path) if ".tmp." in f], "不应残留临时文件"
+
+
+def test_同秒且同大小的外部改动也要能读到(tmp_path):
+    """settings 缓存签名曾只用 (mtime_ns, size)。
+
+    FAT/exFAT、SMB/NFS 网络盘、部分 overlayfs 的 mtime 粒度粗，同一秒内两次
+    写入 mtime 相同；同步网盘还原文件时也会保留原时间戳。此时外部改了设置
+    对缓存不可见，用户表现为「设置改了不生效，重启才好」。
+    """
+    from gui.datastore import DataStore
+
+    store = DataStore(str(tmp_path))
+    store.settings_set("k", "old")
+    path = tmp_path / "settings.json"
+    st = os.stat(path)
+    raw = path.read_text(encoding="utf-8")
+    path.write_text(raw.replace('"old"', '"new"'), encoding="utf-8")
+    # 还原时间戳与文件大小，模拟粗粒度 mtime
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    st2 = os.stat(path)
+    assert (st.st_mtime_ns, st.st_size) == (st2.st_mtime_ns, st2.st_size), "前提：元信息完全一致"
+
+    assert store.settings_get("k") == "new", "外部已改成 new，缓存不能继续返回 old"
+
+
+def test_写完设置立刻能读回(tmp_path):
+    """settings_set 落盘后必须让本进程立刻读到新值（防止缓存记账错位）。"""
+    from gui.datastore import DataStore
+
+    store = DataStore(str(tmp_path))
+    for i in range(5):
+        store.settings_set("k", f"v{i}")
+        assert store.settings_get("k") == f"v{i}"
+
+
+def test_queue_update_找不到任务必须返回False(tmp_path):
+    """回归：缩进错位会让「找不到任务」也返回 True，调用方误以为更新成功。
+
+    真实副作用：`_on_progress` 走 `queue_update(save=False)` 只改内存，
+    返回值错并不报错；但状态迁移（完成/失败）也依赖这个返回值判断要不要重排，
+    错成 True 会让队列永远认为任务存在。
+    """
+    from gui.datastore import DataStore
+
+    store = DataStore(str(tmp_path))
+    assert store.queue_update("不存在的id", {"progress": 1}) is False
+    assert store.queue_find("不存在的id") is None
+
+    store.queue_add({"id": "t1", "status": "waiting"})
+    assert store.queue_update("t1", {"progress": 37}, save=False) is True
+    assert store.queue_find("t1")["progress"] == 37

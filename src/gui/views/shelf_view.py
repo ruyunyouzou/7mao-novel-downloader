@@ -7,7 +7,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
@@ -58,6 +58,13 @@ class ShelfView(QWidget):
         super().__init__(parent)
         self.store = store
         self._entries: List[Dict[str, Any]] = []
+        # 搜索框防抖：textChanged 每敲一个字就触发整表重建（N×8 个
+        # QTableWidgetItem）。几千本书时连续输入会连续重建，主线程阻塞数秒，
+        # Windows 标题栏出现「未响应」。改为 200ms 合并，停手后才筛一次。
+        self._filter_timer = QTimer(self)
+        self._filter_timer.setSingleShot(True)
+        self._filter_timer.setInterval(200)
+        self._filter_timer.timeout.connect(self._apply_filter)
         self._build_ui()
         self.refresh()
 
@@ -69,7 +76,7 @@ class ShelfView(QWidget):
         filter_card, filter_body = self._make_group_card("shelf.group_filter", GROUP_ICONS["filter"])
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("shelf.filter"))
-        self.search_edit.textChanged.connect(self._apply_filter)
+        self.search_edit.textChanged.connect(self._on_search_changed)
         filter_body.addWidget(self.search_edit, 1)
         self.format_combo = QComboBox()
         self.format_combo.addItems([tr("shelf.all_formats"), "txt", "epub", "chapter"])
@@ -241,6 +248,10 @@ class ShelfView(QWidget):
         if hasattr(self, "btn_read"):  # 确保 UI 已构建完成
             self._apply_combo_icons()
 
+    def _on_search_changed(self, _text: str = "") -> None:
+        """搜索框输入防抖：200ms 内的连续按键只触发一次整表筛选。"""
+        self._filter_timer.start(200)
+
     def _apply_filter(self) -> None:
         keyword = self.search_edit.text().strip().lower()
         fmt_idx = self.format_combo.currentIndex()
@@ -260,23 +271,36 @@ class ShelfView(QWidget):
                 continue
             rows.append(e)
 
-        self.table.setRowCount(len(rows))
-        for r, e in enumerate(rows):
-            # 阅读进度：优先用 book_id 关联的进度
-            key = e.get("book_id") or e.get("file_path", "")
-            prog = self.store.progress_get(key)
-            pct = prog.get("percent", 0) if prog else 0
-            progress_text = f"{pct:.0f}%" if pct else "—"
-            values = [
-                e.get("title", ""), e.get("author", ""), e.get("format", ""),
-                ", ".join(e.get("tags") or []),
-                progress_text, str(e.get("words_num", "")), e.get("added_at", ""),
-                e.get("file_path", ""),
-            ]
-            for c, val in enumerate(values):
-                item = QTableWidgetItem(str(val))
-                item.setData(Qt.UserRole, e.get("id", ""))
-                self.table.setItem(r, c, item)
+        # 批量填充期间挂起表格重绘：每个 setItem 原本都会触发布局/绘制事件，
+        # 几千行 × 8 列时主线程被重绘占满，窗口「未响应」。填完一次性恢复。
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(rows))
+            # 一次性建进度索引：原来是每行 progress_get() 线性扫描整份进度列表，
+            # 1000 本书 × 1000 条进度 = 100 万次比较，切回书架页/筛选时主线程卡死
+            # （Windows 显示「未响应」）。改为 O(m) 建表 + 每行 O(1) 查询。
+            try:
+                prog_map = self.store.progress_map()
+            except (AttributeError, TypeError):  # 测试里的假 store 可能没有该方法
+                prog_map = {}
+            for r, e in enumerate(rows):
+                # 阅读进度：优先用 book_id 关联的进度
+                key = e.get("book_id") or e.get("file_path", "")
+                prog = prog_map.get(str(key))
+                pct = prog.get("percent", 0) if prog else 0
+                progress_text = f"{pct:.0f}%" if pct else "—"
+                values = [
+                    e.get("title", ""), e.get("author", ""), e.get("format", ""),
+                    ", ".join(e.get("tags") or []),
+                    progress_text, str(e.get("words_num", "")), e.get("added_at", ""),
+                    e.get("file_path", ""),
+                ]
+                for c, val in enumerate(values):
+                    item = QTableWidgetItem(str(val))
+                    item.setData(Qt.UserRole, e.get("id", ""))
+                    self.table.setItem(r, c, item)
+        finally:
+            self.table.setUpdatesEnabled(True)
         count_text = tr("shelf.count", n=len(rows))
         if keyword or fmt or tag:
             count_text += tr("shelf.count_filtered", n=len(self._entries))
