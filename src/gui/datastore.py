@@ -79,26 +79,60 @@ class DataStore:
     # ------------------------------------------------------------------ 通用
 
     @staticmethod
-    def _load(path: str, default: Any) -> Any:
+    def _quarantine(path: str, reason: str) -> None:
+        """把读不动的数据文件改名隔离，**绝不就地覆盖**。
+
+        历史缺陷（静默丢数据）：``_load`` 解析失败时只记一条 warning 就返回默认值，
+        损坏文件原地不动。随后用户做任何一次操作（加一本新书 / 拖一下进度条）都会
+        调 ``_save``，用「只含这一条新记录」的内存状态 os.replace 掉原文件——
+        几百本书、上千条历史瞬间消失且无任何提示，与 ``_atomic_write`` 文档里
+        「避免造成书架/历史永久丢失」的意图正好相反。
+
+        这里把损坏文件重命名为 ``<name>.corrupt-<时间戳>``：
+        - 本次运行用的是默认值，程序不会崩；
+        - 原始字节仍留在磁盘上，用户/开发者可以事后手工抢救；
+        - 改名后原路径不存在，后续 ``_save`` 写的是全新文件，不会踩坏证据。
+        """
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = f"{path}.corrupt-{stamp}"
+        n = 1
+        while os.path.exists(target):
+            target = f"{path}.corrupt-{stamp}-{n}"
+            n += 1
         try:
-            if os.path.exists(path):
-                with open(path, encoding="utf-8") as f:
-                    data = json.load(f)
-                # 按默认值的类型校验：list 对 list，dict 对 dict
-                if isinstance(default, dict) and isinstance(data, dict):
-                    return data
-                if isinstance(default, list) and isinstance(data, list):
-                    return data
-                # 类型不匹配：可能是旧版本残留或损坏，记录以便排查
-                logger.warning(
-                    f"数据结构不符，已使用默认值: {os.path.basename(path)} "
-                    f"(期望 {type(default).__name__}, 实际 {type(data).__name__})",
-                    tag="datastore")
+            os.replace(path, target)
+            logger.error(
+                f"数据文件「{os.path.basename(path)}」{reason}，"
+                f"已备份为 {os.path.basename(target)} 并使用默认值启动。"
+                f"原文件未被覆盖，可手工修复后改回原名。",
+                tag="datastore")
+        except OSError as exc:
+            # 连改名都失败（只读目录 / 无权限）：只能继续用默认值，但必须喊出来
+            logger.error(
+                f"数据文件「{os.path.basename(path)}」{reason}，且备份失败"
+                f"（{exc}）；本次将以默认值运行，写入可能覆盖原文件。",
+                tag="datastore")
+
+    @classmethod
+    def _load(cls, path: str, default: Any) -> Any:
+        if not os.path.exists(path):
+            return deepcopy(default)  # 首次运行，文件尚未创建，属正常
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            # 按默认值的类型校验：list 对 list，dict 对 dict
+            if isinstance(default, dict) and isinstance(data, dict):
+                return data
+            if isinstance(default, list) and isinstance(data, list):
+                return data
+            # 类型不匹配：旧版本残留或损坏
+            cls._quarantine(
+                path, f"结构不符（期望 {type(default).__name__}，"
+                      f"实际 {type(data).__name__}）")
         except FileNotFoundError:
-            pass  # 首次运行，文件尚未创建，属正常
+            pass
         except Exception as exc:  # noqa: BLE001
-            logger.warning(f"读取数据失败，已使用默认值: {os.path.basename(path)}",
-                           exc=exc, tag="datastore")
+            cls._quarantine(path, f"无法解析（{exc}）")
         return deepcopy(default)
 
     @staticmethod

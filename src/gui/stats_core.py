@@ -30,17 +30,26 @@ def _parse_day(time_str: str) -> str:
 
 
 def _words_to_int(value: Any) -> int:
-    """把 '536万字' / '120.5万' / 1234 之类解析为字数整数。"""
+    """把 '536万字' / '1.2亿字' / '120.5万' / 1234 / '1,234' 解析为字数整数。
+
+    历史缺陷：原实现只认「万」不认「亿」，且不处理千分位逗号——
+    '1.2亿字' 被解析成 1（差 8 个数量级）、'1,234' 被解析成 1，
+    统计页「累计字数」因此严重偏小。七猫/文库8 的超长连载常用「亿」。
+    """
     if isinstance(value, (int, float)):
         return int(value)
     s = str(value or "")
     import re
-    m = re.search(r"([\d.]+)\s*万", s)
+    # 去掉千分位逗号（只删数字之间的，避免影响其它字符）
+    s = re.sub(r"(?<=\d),(?=\d)", "", s)
+    m = re.search(r"([\d.]+)\s*(亿|万)", s)
     if m:
         try:
-            return int(float(m.group(1)) * 10000)
+            num = float(m.group(1))
         except ValueError:
             return 0
+        unit = 100000000 if m.group(2) == "亿" else 10000
+        return int(num * unit)
     m = re.search(r"(\d+)", s)
     return int(m.group(1)) if m else 0
 

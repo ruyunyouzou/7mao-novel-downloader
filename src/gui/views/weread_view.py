@@ -1746,7 +1746,18 @@ class WereadView(QWidget):
         self._render(data)
         self._refresh_last_sync()
         errs = data.get("errors") or []
-        if errs:
+        failed = data.get("failed_keys") or []
+        total = int(data.get("total_keys") or 0)
+        if failed and total and len(failed) >= total:
+            # 全部顶层接口都失败（Key 失效 / 网关故障）：不能报「已同步」。
+            # 旧实现无论成败都写「✓ 已同步微信读书阅读数据」，而卡片全是 0，
+            # 用户会以为真的没读过书。
+            self.status_lbl.setText(tr("weread.sync_failed", msg="；".join(errs[:2])))
+            return
+        if len(failed) >= 2:
+            self.status_lbl.setText(
+                tr("weread.partial_silent", modules="；".join(errs[:3])))
+        elif errs:
             self.status_lbl.setText(tr("weread.sync_partial", errors="；".join(errs[:3])))
         else:
             self.status_lbl.setText(tr("weread.synced"))

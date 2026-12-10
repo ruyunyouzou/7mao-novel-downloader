@@ -355,7 +355,31 @@ def build_extras(win) -> QWidget:
             QMessageBox.warning(win, tr("extras.webdav_title"), tr("extras.webdav_need_url"))
             return
         worker = _WebdavWorker(mode, store, dav_cfg(), win)
+
+        def reload_store_from_disk():
+            """恢复完成后，让内存与磁盘对齐并刷新所有列表。
+
+            历史缺陷（静默回退）：DataStore 的所有数据都在 ``__init__`` 里一次性
+            读进内存，之后只写不读。WebDAV 恢复直接把远端文件写回磁盘，内存里
+            仍是恢复前的旧列表——界面看不到任何变化；而下次任意一次写入
+            （拖一下进度条 / 加一本书）就会把**恢复前的旧数据**整份写回，
+            用户的操作要么通过重启生效，要么被静默回滚。
+            """
+            store.__init__(store.base_dir)  # type: ignore[misc]
+            for attr in ("shelf_view", "history_view", "queue_view"):
+                view = getattr(win, attr, None)
+                fn = getattr(view, "refresh", None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except RuntimeError:  # 视图已销毁
+                        pass
+            if hasattr(win, "_shelf_progress_dirty"):
+                win._shelf_progress_dirty = False
+
         def on_done(r):
+            if mode == "restore" and (r.get("ok") or 0) > 0:
+                reload_store_from_disk()
             if r["success"]:
                 QMessageBox.information(win, tr("extras.webdav_title"), r["message"])
             else:

@@ -940,18 +940,27 @@ class ReaderView(QWidget):
                 cur_title = line.strip()
             elif cur_title:  # 章节开始后的内容才收集
                 cur_lines.append(line)
-        if cur_title and cur_lines:
+        if cur_title:
+            # 只有标题没有正文（例如「第一章 全剧终」这类单行章、或截断的尾部）
+            # 也要保留：历史实现用 ``cur_title and cur_lines`` 判断，这类章节
+            # 会被整章丢弃，用户看到章数与实际不符。空正文由下游渲染成空白页即可。
             chapters.append({"title": cur_title, "content": "\n".join(cur_lines).strip()})
 
-        # 若没识别出章节（整本一段），按长度切分成若干"节"
-        if len(chapters) <= 1:
+        # 若完全没识别出章节（整本一段），才按长度切分成若干"节"。
+        # 历史缺陷：条件曾是 ``len(chapters) <= 1``，把**已经成功识别出的
+        # 单章**也一并丢掉重新切分——短篇/单话完结的书打开后章节名变成
+        # "第 1 节"，用户看不到真实的「第一章 XXX」。
+        if not chapters:
             text = "\n".join(lines)
             size = 4000
             chapters = [
                 {"title": f"第 {i // size + 1} 节", "content": text[i:i + size]}
                 for i in range(0, len(text), size)
             ]
-        return [c for c in chapters if c["content"]]
+        # 过滤掉「既无标题又无正文」的空条目（文件头部的空白行会产生这种）。
+        # 只有标题没正文的章节要保留，见上方注释。
+        return [c for c in chapters
+                if c["title"].strip() or c["content"].strip()]
 
     def _parse_epub(self, path: str) -> List[Dict[str, Any]]:
         """用 ebooklib 解析 EPUB 章节。

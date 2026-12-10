@@ -349,6 +349,12 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
         "note_day_counts": {},  # 全量划线按真实日期聚合（本地时区），历史月份切换零额外请求
         "notebook_books": [],  # 完整笔记本列表，供「书籍笔记」页实时联动
         "errors": [],
+        # 顶层接口有几个真的挂了。旧实现只把它们拼进 errors 里当"部分失败"，
+        # 于是 API Key 失效 / 网关 500 时界面照样打着「✓ 已同步」，
+        # 底下每张卡片全是 0 —— 用户会以为真的读 0 分钟。下面用它来区分
+        # 「真的没数据」和「没拿到数据」。
+        "failed_keys": [],
+        "total_keys": 0,
     }
 
     errors_lock = threading.Lock()
@@ -357,12 +363,14 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
         with errors_lock:
             result["errors"].append(f"{label}：{exc}")
 
-    def from_future(fut, label: str):
+    def from_future(fut, label: str, key: str = ""):
         """从并发任务取结果；失败记入 errors 并回落 None，不影响其它模块。"""
         try:
             return fut.result()
         except Exception as exc:  # noqa: BLE001
             _record_error(label, exc)
+            if key:
+                result["failed_keys"].append(key)
             return None
 
     def safe(fn, label):
@@ -380,10 +388,11 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
         f_overall = pool.submit(client.get_readdata, "overall")
         f_shelf = pool.submit(client.get_shelf)
         f_notebooks = pool.submit(client.get_notebooks)
-        week = from_future(f_week, "本周阅读数据")
-        overall = from_future(f_overall, "累计阅读数据") or {}
-        shelf = from_future(f_shelf, "书架")
-        notebooks = from_future(f_notebooks, "笔记本")
+        week = from_future(f_week, "本周阅读数据", "week")
+        overall = from_future(f_overall, "累计阅读数据", "overall") or {}
+        shelf = from_future(f_shelf, "书架", "shelf")
+        notebooks = from_future(f_notebooks, "笔记本", "notebook")
+        result["total_keys"] = 4
 
         # --- 周 / 总阅读统计（纯计算，无网络）---
         if isinstance(week, dict):
@@ -416,24 +425,79 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
         # --- 累计统计卡片 ---
         def fmt_hours(seconds: int) -> str:
             # 保留一位小数并去掉末尾的 .0：1414 / 5.5
-            return f"{seconds / 3600:.1f}".rstrip("0").rstrip(".")
+            return f"{seconds / 3600:.1f}".rstrip("0").rstrip(".") or "0"
 
-        def clean_count(text: str) -> str:
-            # counts 自带 "104本" / "2.6条"，去掉单位后由 UI 统一拼接
-            return re.sub(r"(本|条|天|小时|次|周|月|年)$", "", text).strip()
+        def clean_count(text: str, stat: str = "") -> str:
+            """把 readStat 的 counts（"104本" / "2.6条"）转成纯数字串。
 
-        read_stat = {
-            str(s.get("stat")): clean_count(str(s.get("counts") or ""))
-            for s in (overall.get("readStat") or [])
-        }
+            历史缺陷（静默错数据）：原实现只去掉末尾单位，不校验单位是否与
+            统计项匹配。「读过」用单位「本」、「笔记」用「条」，一旦服务端把某
+            项 counts 换成别的口径（例如「读过」返回 "1.2万本"），
+            ``re.sub(r"(本|条|…)$", "")`` 会得到 **"1.2万"**，加上 UI 的「本」
+            后缀就显示成「读过 1.2万本」——看上去像一个精确数字，实际上单位
+            已经不认识了。这里对「万/亿」做显式换算，并对无法识别的串放弃显示，
+            宁可显示「—」也不给一个错的数字。
+            """
+            raw = str(text or "").strip()
+            if not raw:
+                return ""
+            expected = {"读过": "本", "读完": "本", "笔记": "条"}.get(stat, "")
+            m = re.match(r"^([\d.]+)\s*(万|亿)?\s*([本条件天小时次周月年])?$", raw)
+            if not m:
+                return ""  # 结构不认识：交给调用方显示「—」
+            num, scale, unit = m.group(1), m.group(2), m.group(3) or ""
+            if unit and expected and unit != expected:
+                return ""  # 单位与统计项不符，宁可不显示
+            try:
+                val = float(num)
+            except ValueError:
+                return ""
+            if scale == "万":
+                val *= 10000
+            elif scale == "亿":
+                val *= 100000000
+            if not scale and float(num).is_integer():
+                return str(int(val))
+            # 带小数：最多留 1 位，去掉末尾 0
+            return (f"{val:.1f}".rstrip("0").rstrip(".")) or "0"
+
+        read_stat: Dict[str, str] = {}
+        read_stat_keyword: Dict[str, str] = {}
+        # 同名统计项可能重复出现（服务端会同时给「读过」和「读完」两条 读过），
+        # 先到先得，与旧实现 dict 推导式的行为保持一致。
+        for s in (overall.get("readStat") or []):
+            if not isinstance(s, dict):
+                continue
+            stat_name = str(s.get("stat") or "").strip()
+            if not stat_name:
+                continue
+            val_raw = str(s.get("counts") or "").strip()
+            if not val_raw:
+                continue
+            if re.fullmatch(r"[\d.]+(万|亿)?(本|条|天|小时|次|周|月|年)?", val_raw):
+                if stat_name not in read_stat:
+                    read_stat[stat_name] = clean_count(val_raw, stat_name)
+            else:
+                # 非计数字段（如 "关键词" → "文学;小说"）不参与数字卡
+                read_stat_keyword[stat_name] = val_raw
+        # 服务端也可能把同一批条目放在 readStatKeyword 里
+        for s in (overall.get("readStatKeyword") or []):
+            if isinstance(s, dict) and s.get("stat"):
+                read_stat_keyword[str(s["stat"])] = str(s.get("counts") or "").strip()
+
+        def stat_text(name: str) -> str:
+            """计数卡文案：认不出的单位显示「—」，绝不给空串（空串会渲染成空白数字）。"""
+            return read_stat.get(name) or "—"
+
         result["stats"] = [
             ("累计阅读", fmt_hours(int(overall.get("totalReadTime") or 0)), "小时", "🕐"),
             ("阅读天数", str(int(overall.get("readDays") or 0)), "天", "📅"),
-            ("读过", read_stat.get("读过", "—"), "本", "📖"),
-            ("读完", read_stat.get("读完", "—"), "本", "✓"),
-            ("笔记", read_stat.get("笔记", "—"), "条", "✎"),
+            ("读过", stat_text("读过"), "本", "📖"),
+            ("读完", stat_text("读完"), "本", "✓"),
+            ("笔记", stat_text("笔记"), "条", "✎"),
             ("日均阅读", fmt_hours(int(overall.get("dayAverageReadTime") or 0)), "小时", "◷"),
         ]
+        result["stat_keywords"] = read_stat_keyword
 
         # --- 阅读偏好 ---
         titles: List[str] = []

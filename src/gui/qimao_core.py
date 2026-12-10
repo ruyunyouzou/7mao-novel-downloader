@@ -370,11 +370,43 @@ def decrypt_chapter(encrypted: bytes) -> str:
     return decrypted.decode("utf-8", errors="replace").strip()
 
 
+#: 单个文件名分量的字节上限。取 200 而不是 255：给调用方留出
+#: 「书名 + 章节序号 + 扩展名 + 可能的 (1) 去重后缀」的余量，
+#: 同时照顾 Windows 完整路径 260 字符上限（保存目录本身可能很长）。
+_MAX_NAME_BYTES = 200
+
+
+def _truncate_bytes(text: str, limit: int = _MAX_NAME_BYTES) -> str:
+    """按 UTF-8 字节数截断，不切断多字节字符。
+
+    为什么按字节而不按字符：文件系统的限制是字节（Linux ext4 单段 255 字节），
+    中文一个字 3 字节，按「字符数」截断会算错——85 个中文字就满了。
+    """
+    raw = text.encode("utf-8")
+    if len(raw) <= limit:
+        return text
+    # 逐字符回退，保证不产生半个字符（errors="ignore" 也能做到，但不直观）
+    while limit > 0:
+        try:
+            return raw[:limit].decode("utf-8")
+        except UnicodeDecodeError:
+            limit -= 1
+    return ""
+
+
 def sanitize_filename(name: str) -> str:
-    """替换文件名非法字符（正反斜杠都处理，防 Windows 路径穿越）。"""
-    # 反斜杠在 Windows 是路径分隔符，必须一并替换：分卷文件夹名直接把书名
-    # 经本函数后交给 os.path.join，若书名含 `..\` 会穿越到上级目录。
-    return re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()
+    """替换文件名非法字符并按字节截断，防 Windows 路径穿越与超长失败。
+
+    - 反斜杠在 Windows 是路径分隔符，必须一并替换：分卷文件夹名直接把书名
+      经本函数后交给 os.path.join，若书名含 ``..\\`` 会穿越到上级目录。
+    - **截断是必须的**：超长连载的书名可达上百字，叠加章节名后会让
+      ``open()`` 抛 ``OSError: File name too long``，用户侧表现为
+      「下载到一半莫名失败、没有任何提示」。此前只替换字符不截断。
+    """
+    s = re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()
+    s = _truncate_bytes(s)
+    # 截断可能把结尾切成空格/点（Windows 不允许文件名以 . 或空格结尾）
+    return s.rstrip(" .")
 
 
 def _discard_partial(path: str) -> None:
