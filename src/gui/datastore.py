@@ -75,6 +75,11 @@ class DataStore:
             if t.get("status") in ("downloading", "waiting", "paused"):
                 t["status"] = "interrupted"
                 t["progress"] = 0
+        # 进度数字字段来自磁盘，可能是旧版本/手工编辑留下的脏值。
+        # 不归一的话，阅读器打开这本书时 ``int("abc")`` 直接抛异常，
+        # 表现为「点书没反应」（静默打不开），见 tests/test_progress_sanitize.py。
+        self._progress = [self._sanitize_progress(p) for p in self._progress
+                          if isinstance(p, dict)]
 
     # ------------------------------------------------------------------ 通用
 
@@ -359,6 +364,41 @@ class DataStore:
                     return deepcopy(p)
             return None
 
+    @staticmethod
+    def _as_int(value: Any, default: int = 0) -> int:
+        """把磁盘/调用方给的任意值安全转成 int。
+
+        阅读进度的数字字段是**外部可写**的：旧版本可能写成字符串、用户可能
+        手工改过 progress.json、同步/合并工具可能塞进 float 或 None。
+        这些值原样进了 UI 后，``int(prog.get("chapter_index", 0))`` 会抛
+        ValueError，导致「点这本书打不开，也没有任何提示」。这里统一兜底。
+        """
+        if isinstance(value, bool):
+            return int(value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value) if value == value else default  # 排除 NaN
+        try:
+            return int(str(value).strip())
+        except (TypeError, ValueError):
+            return default
+
+    @classmethod
+    def _sanitize_progress(cls, rec: Dict[str, Any]) -> Dict[str, Any]:
+        """把一条进度记录的数值字段归一到合法范围（就地修改并返回）。"""
+        rec["chapter_index"] = max(0, cls._as_int(rec.get("chapter_index"), 0))
+        rec["scroll"] = max(0, cls._as_int(rec.get("scroll"), 0))
+        pct = rec.get("percent", 0.0)
+        try:
+            pct = float(pct)
+        except (TypeError, ValueError):
+            pct = 0.0
+        if pct != pct or pct in (float("inf"), float("-inf")):
+            pct = 0.0
+        rec["percent"] = min(100.0, max(0.0, pct))
+        return rec
+
     def progress_save(self, book_key: str, chapter_index: int, scroll: int = 0,
                       percent: float = 0.0, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """保存/更新阅读进度。"""
@@ -372,6 +412,7 @@ class DataStore:
             }
             if extra:
                 rec.update(extra)
+            self._sanitize_progress(rec)
             for i, p in enumerate(self._progress):
                 if p.get("book_id") == book_key:
                     rec["id"] = p.get("id", self.new_id())

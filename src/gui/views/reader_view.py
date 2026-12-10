@@ -195,6 +195,21 @@ class _SpinExitButton(QPushButton):
             cb()
 
 
+def _safe_percent(value: Any) -> float:
+    """把进度百分比安全转成 0~100 的 float，脏值一律归零。
+
+    进度来自磁盘（旧版本 / 手工编辑 / 同步合并），可能是 "abc"、None、NaN。
+    直接 ``float(...)`` 会抛异常把「最近在读」整块渲染打断。
+    """
+    try:
+        v = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v or v in (float("inf"), float("-inf")):
+        return 0.0
+    return min(100.0, max(0.0, v))
+
+
 def _is_app_dark(widget) -> bool:
     """读取主界面当前深浅，供"纸张跟随界面"判断。
 
@@ -760,8 +775,8 @@ class ReaderView(QWidget):
             seen.add(key)
             out.append({
                 "title": title, "path": path, "key": key,
-                "chapter_index": int(p.get("chapter_index", 0) or 0),
-                "percent": float(p.get("percent", 0) or 0),
+                "chapter_index": self.store._as_int(p.get("chapter_index"), 0),
+                "percent": _safe_percent(p.get("percent")),
                 "cover": str(p.get("cover", "") or ""),
             })
             if len(out) >= 8:
@@ -783,8 +798,8 @@ class ReaderView(QWidget):
                 prog = self.store.progress_get(key) if key else None
                 out.append({
                     "title": title, "path": path, "key": key or path,
-                    "chapter_index": int(prog.get("chapter_index", 0)) if prog else 0,
-                    "percent": float(prog.get("percent", 0) or 0) if prog else 0,
+                    "chapter_index": self.store._as_int(prog.get("chapter_index"), 0) if prog else 0,
+                    "percent": _safe_percent(prog.get("percent")) if prog else 0.0,
                     "cover": str(s.get("cover", "") or ""),
                 })
         return out[:8]
@@ -900,8 +915,10 @@ class ReaderView(QWidget):
         if idx is None:
             prog = self.store.progress_get(self.current_key)
             if prog:
-                idx = int(prog.get("chapter_index", 0))
-                scroll = int(prog.get("scroll", 0))
+                # 进度数字来自磁盘（可被旧版本/手工编辑写成 "abc"），
+                # 直接 int() 会抛 ValueError，表现为「点这本书打不开也没提示」。
+                idx = self.store._as_int(prog.get("chapter_index"), 0)
+                scroll = self.store._as_int(prog.get("scroll"), 0)
         if idx is None or idx < 0 or idx >= len(chapters):
             idx = 0
         self._suppress_scroll = True

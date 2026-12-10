@@ -3358,7 +3358,18 @@ class MainWindow(QMainWindow):
         """书架请求阅读：切到阅读页并打开书籍。"""
         self.tabs.setCurrentWidget(self.reader_view)
         idx = chapter_index if isinstance(chapter_index, int) else None
-        self.reader_view.open_book(path, title, key, idx)
+        try:
+            self.reader_view.open_book(path, title, key, idx)
+        except Exception as exc:  # noqa: BLE001
+            # 打开失败必须让用户看见：历史上这里没有任何兜底，解析异常
+            # （如脏进度、文件被别的程序占用）表现为「点书完全没反应」。
+            from .logutil import log_error
+            log_error(f"打开失败 {title}", exc, tag="reader")
+            self.log(f"打开《{title}》失败：{exc}")
+            QMessageBox.warning(
+                self, tr("reader.open_failed_title"),
+                tr("reader.open_failed_body", title=title, msg=exc))
+            return
         self.log(f"正在阅读《{title}》")
 
     def _on_weread_import(self, entries: List[Dict[str, Any]]) -> None:
