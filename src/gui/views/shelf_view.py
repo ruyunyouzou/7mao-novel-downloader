@@ -10,11 +10,12 @@ from typing import Any, Dict, List
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
+    QWidget, QVBoxLayout, QHBoxLayout, QTableView,
     QHeaderView, QLineEdit, QPushButton, QComboBox, QAbstractItemView,
     QMenu, QMessageBox, QLabel, QFrame,
 )
 
+from ..virtual_table import VirtualTableModel
 from ..datastore import DataStore
 from .. import filedialogs as _fd
 from .. import render_quality
@@ -123,23 +124,42 @@ class ShelfView(QWidget):
 
         layout.addLayout(op_row)
 
-        # 表格
-        self.table = QTableWidget()
-        self.table.setColumnCount(len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels([tr(k) for k in self.COLUMNS])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(7, QHeaderView.Stretch)
+        # 表格：改用按需取数的虚拟化模型。
+        # 原 QTableWidget 每格都建一个 QTableWidgetItem，实测 PySide6 6.12
+        # 累计到约 300 个 item 就触发 none_dealloc 致命错误（进程直接 abort），
+        # 且几千行 × 8 列在主线程一次性创建会冻结窗口（「未响应」）。
+        # QTableView 只渲染可见行，data() 里按需返回值，5 万行也稳定。
+        self.table = QTableView()
+        self._model = VirtualTableModel(
+            [tr(k) for k in self.COLUMNS],
+            [
+                lambda e, r: e.get("title", ""),
+                lambda e, r: e.get("author", ""),
+                lambda e, r: e.get("format", ""),
+                lambda e, r: ", ".join(e.get("tags") or []),
+                self._progress_text,
+                lambda e, r: e.get("words_num", ""),
+                lambda e, r: e.get("added_at", ""),
+                lambda e, r: e.get("file_path", ""),
+            ],
+            self,
+            user_role=lambda e, r: e.get("id", ""),
+        )
+        self.table.setModel(self._model)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
-        self.table.doubleClicked.connect(self.read_selected)
+        self.table.doubleClicked.connect(lambda _index: self.read_selected())
         layout.addWidget(self.table)
 
         self.count_label = QLabel()
@@ -252,6 +272,13 @@ class ShelfView(QWidget):
         """搜索框输入防抖：200ms 内的连续按键只触发一次整表筛选。"""
         self._filter_timer.start(200)
 
+    def _progress_text(self, entry: Dict[str, Any], _row: int = 0) -> str:
+        """虚拟化模型第 4 列取值：按 book_id 查一次建好的进度索引。"""
+        key = entry.get("book_id") or entry.get("file_path", "")
+        prog = getattr(self, "_prog_map", {}).get(str(key))
+        pct = prog.get("percent", 0) if prog else 0
+        return f"{pct:.0f}%" if pct else "—"
+
     def _apply_filter(self) -> None:
         keyword = self.search_edit.text().strip().lower()
         fmt_idx = self.format_combo.currentIndex()
@@ -271,50 +298,24 @@ class ShelfView(QWidget):
                 continue
             rows.append(e)
 
-        # 批量填充期间挂起表格重绘：每个 setItem 原本都会触发布局/绘制事件，
-        # 几千行 × 8 列时主线程被重绘占满，窗口「未响应」。填完一次性恢复。
-        self.table.setUpdatesEnabled(False)
+        # 一次性建进度索引：原来是每行 progress_get() 线性扫描整份进度列表，
+        # 1000 本书 × 1000 条进度 = 100 万次比较，切回书架页/筛选时主线程卡死
+        # （Windows 显示「未响应」）。改为 O(m) 建表 + 每行 O(1) 查询。
         try:
-            self.table.setRowCount(len(rows))
-            # 一次性建进度索引：原来是每行 progress_get() 线性扫描整份进度列表，
-            # 1000 本书 × 1000 条进度 = 100 万次比较，切回书架页/筛选时主线程卡死
-            # （Windows 显示「未响应」）。改为 O(m) 建表 + 每行 O(1) 查询。
-            try:
-                prog_map = self.store.progress_map()
-            except (AttributeError, TypeError):  # 测试里的假 store 可能没有该方法
-                prog_map = {}
-            for r, e in enumerate(rows):
-                # 阅读进度：优先用 book_id 关联的进度
-                key = e.get("book_id") or e.get("file_path", "")
-                prog = prog_map.get(str(key))
-                pct = prog.get("percent", 0) if prog else 0
-                progress_text = f"{pct:.0f}%" if pct else "—"
-                values = [
-                    e.get("title", ""), e.get("author", ""), e.get("format", ""),
-                    ", ".join(e.get("tags") or []),
-                    progress_text, str(e.get("words_num", "")), e.get("added_at", ""),
-                    e.get("file_path", ""),
-                ]
-                for c, val in enumerate(values):
-                    item = QTableWidgetItem(str(val))
-                    item.setData(Qt.UserRole, e.get("id", ""))
-                    self.table.setItem(r, c, item)
-        finally:
-            self.table.setUpdatesEnabled(True)
+            self._prog_map = self.store.progress_map()
+        except (AttributeError, TypeError):  # 测试里的假 store 可能没有该方法
+            self._prog_map = {}
+        # 一次 modelReset 换全量数据：视图只绘制可见行，不预建任何 item，
+        # 几千本书也不再触发 none_dealloc 或冻结窗口。
+        self._model.set_rows(rows)
         count_text = tr("shelf.count", n=len(rows))
         if keyword or fmt or tag:
             count_text += tr("shelf.count_filtered", n=len(self._entries))
         self.count_label.setText(count_text)
 
     def _current_entry(self) -> None:
-        row = self.table.currentRow()
-        if row < 0 or row >= self.table.rowCount():
-            return None
-        entry_id = self.table.item(row, 0).data(Qt.UserRole)
-        for e in self._entries:
-            if e.get("id") == entry_id:
-                return e
-        return None
+        row = self.table.currentIndex().row()
+        return self._model.row_at(row)
 
     def read_selected(self) -> None:
         """在内置阅读器中打开选中书籍。"""
@@ -506,5 +507,5 @@ class ShelfView(QWidget):
         self.btn_folder.setText(tr("shelf.open_folder"))
         self.btn_remove.setText(tr("shelf.remove"))
         self._rebuild_tag_combo()
-        self.table.setHorizontalHeaderLabels([tr(k) for k in self.COLUMNS])
+        self._model.set_headers([tr(k) for k in self.COLUMNS])
         self._apply_filter()

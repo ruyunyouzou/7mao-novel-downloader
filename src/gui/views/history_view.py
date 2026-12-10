@@ -75,6 +75,20 @@ class HistoryCard(_CardBase):
         self.time = self._chip(self.meta)
 
     def update_data(self, rec: Dict[str, Any], selected: bool = False) -> None:
+        # 签名缓存：数据没变就整段跳过。
+        # 实测同一批卡片重复 update 5 次就会触发 PySide6 none_dealloc 致命错误
+        # （根因是 _apply_status 反复 setPixmap/setStyleSheet、set_selected 反复
+        # polish）；而一次建 1000 张新卡片反而完全正常。搜索框每次筛选、加载
+        # 更多、下载完成刷新都会遍历现有卡片重复 update，必须在这里挡住。
+        sig = (
+            rec.get("id"), rec.get("success"), rec.get("title"),
+            rec.get("file_path"), rec.get("cover"), rec.get("author"),
+            rec.get("format"), rec.get("message"), rec.get("note"),
+            rec.get("elapsed"), rec.get("time"), selected,
+        )
+        if getattr(self, "_data_sig", None) == sig:
+            return
+        self._data_sig = sig  # type: ignore[attr-defined]
         self.item_id = rec.get("id", "")
         ok = bool(rec.get("success"))
         title = rec.get("title", "")
@@ -109,6 +123,11 @@ class HistoryCard(_CardBase):
 class HistoryView(QWidget):
     """历史记录视图。"""
 
+    # 一屏最多建多少张卡片。每张卡片约 15 个 QWidget，3000 条历史就是
+    # 4.5 万个控件：实测 refresh 要 4.5 秒（主线程冻结 → Windows「未响应」），
+    # 还会触发 PySide6 none_dealloc 致命错误。分批渲染，首次只建一页。
+    PAGE_SIZE = 100
+
     request_retry = Signal(dict)  # 请求重试某本书
 
     def __init__(self, store: DataStore, parent=None) -> None:
@@ -117,6 +136,7 @@ class HistoryView(QWidget):
         self._records: List[Dict[str, Any]] = []
         self._cards: Dict[str, HistoryCard] = {}
         self._selected_id = ""
+        self._visible_limit = self.PAGE_SIZE  # 当前渲染到第几条（分批加载）
         # 搜索防抖：历史页虽复用了卡片，但每敲一字仍要遍历全部记录 + 更新
         # 所有卡片。大量历史时连续输入会卡主线程，统一延迟 200ms 合并。
         self._filter_timer = QTimer(self)
@@ -143,7 +163,7 @@ class HistoryView(QWidget):
             tr("hist.all_results"), tr("hist.success"), tr("hist.failed"),
         ])
         # 用索引判断筛选，避免受翻译后的文字影响
-        self.result_combo.currentIndexChanged.connect(self._apply_filter)
+        self.result_combo.currentIndexChanged.connect(self._on_result_filter_changed)
         bar.addWidget(self.result_combo)
 
         bar.addStretch()
@@ -223,15 +243,32 @@ class HistoryView(QWidget):
         self.count_label = QLabel()
         self.count_label.setStyleSheet(f"color: {TEXT_DIM};")
         stat_bar.addWidget(self.count_label)
+        # 分批加载：数据很多时只渲染前 N 张卡片，点这里再追加一页。
+        self.btn_more = QPushButton(tr("hist.load_more", n=0))
+        self.btn_more.setObjectName("histAction")
+        self.btn_more.clicked.connect(self._load_more)
+        self.btn_more.setVisible(False)
+        stat_bar.addWidget(self.btn_more)
         layout.addLayout(stat_bar)
 
     def refresh(self) -> None:
         self._records = self.store.history_all()
+        self._visible_limit = self.PAGE_SIZE  # 数据变化后回到第一页
         self._apply_filter()
 
     def _on_search_changed(self, _text: str = "") -> None:
         """搜索输入防抖：200ms 内连续按键只筛一次。"""
         self._filter_timer.start(200)
+
+    def _on_result_filter_changed(self, _index: int = 0) -> None:
+        """筛选条件变化：回到第一页再筛。"""
+        self._visible_limit = self.PAGE_SIZE
+        self._apply_filter()
+
+    def _load_more(self) -> None:
+        """追加下一页卡片（不是全量重建，已有卡片复用）。"""
+        self._visible_limit += self.PAGE_SIZE
+        self._apply_filter()
 
     def _apply_filter(self) -> None:
         keyword = self.search_edit.text().strip().lower()
@@ -251,7 +288,10 @@ class HistoryView(QWidget):
         # 空状态：仅在「总记录数」为 0 时显示引导；筛选后无结果显示空卡片区
         self.stack.setCurrentIndex(0 if self._records else 1)
 
-        ids = {r.get("id") for r in rows}
+        # 分批渲染：只给前 _visible_limit 条建卡片。统计与筛选仍基于全部记录，
+        # 只有「建控件」这一步被限制，避免几千张卡片一次压垮主线程。
+        visible = rows[:self._visible_limit]
+        ids = {r.get("id") for r in visible}
         for rid, card in list(self._cards.items()):
             if rid not in ids:
                 self.card_layout.removeWidget(card)
@@ -260,7 +300,7 @@ class HistoryView(QWidget):
         if self._selected_id not in ids:
             self._selected_id = ""
 
-        for rec in rows:
+        for rec in visible:
             rid = rec.get("id", "")
             card = self._cards.get(rid)
             if card is None:
@@ -269,6 +309,11 @@ class HistoryView(QWidget):
                 self._cards[rid] = card
                 self.card_layout.insertWidget(self.card_layout.count() - 1, card)
             card.update_data(rec, rid == self._selected_id)
+
+        remain = len(rows) - len(visible)
+        self.btn_more.setVisible(remain > 0)
+        if remain > 0:
+            self.btn_more.setText(tr("hist.load_more", n=remain))
 
         # 统计胶囊：基于全部记录
         total = len(self._records)

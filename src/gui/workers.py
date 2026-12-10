@@ -165,6 +165,47 @@ class DetailWorker(QThread):
             self.finished_run.emit()
 
 
+class BookIdResolveWorker(QThread):
+    """在后台把一个或多个书 ID 解析成 book_info（网络请求不占主线程）。
+
+    「ID 直达」和「批量下载」原先在 UI 线程里同步调用 ``_book_from_id``，
+    后者对番茄/文库8/哔哩轻小说逐个发网络请求（fetch_detail / fetch_cover），
+    每本几秒。批量 20 本就是 20 次串行网络请求，主线程冻结几十秒，
+    Windows 标题栏直接「未响应」。这里把整批解析搬到 QThread，
+    每解析出一本就发一次 ``one_done``，全部结束发 ``all_done``。
+    """
+
+    one_done = Signal(object, str, str)  # book_info, book_id, source
+    one_failed = Signal(str, str)        # error, book_id
+    all_done = Signal()
+    finished_run = Signal()
+
+    def __init__(self, resolver, items: list, parent=None) -> None:
+        """resolver: 可调用对象 ``(book_id, source) -> book_info``；
+        items: ``[(book_id, source), ...]``。resolver 在线程内被调用。
+        """
+        super().__init__(parent)
+        self._resolver = resolver
+        self._items = list(items)
+
+    def run(self) -> None:
+        try:
+            for bid, src in self._items:
+                if self.isInterruptionRequested():
+                    break
+                try:
+                    book = self._resolver(bid, src)
+                    if not self.isInterruptionRequested():
+                        self.one_done.emit(book, bid, src)
+                except Exception as exc:  # noqa: BLE001
+                    if not self.isInterruptionRequested():
+                        self.one_failed.emit(str(exc), bid)
+            if not self.isInterruptionRequested():
+                self.all_done.emit()
+        finally:
+            self.finished_run.emit()
+
+
 class DownloadWorker(QThread):
     """下载线程，通过插件提供的下载内核执行；支持暂停/继续/取消。"""
 

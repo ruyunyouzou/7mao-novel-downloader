@@ -20,10 +20,11 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QPixmap, QPainter, QColor, QLinearGradient, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
-    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QTableView, QHeaderView, QAbstractItemView,
     QMessageBox, QProgressBar, QFrame, QStackedWidget,
 )
 
+from ..virtual_table import VirtualTableModel
 from ..datastore import DataStore
 from .. import filedialogs as _fd
 from .. import render_quality
@@ -235,12 +236,12 @@ class CalibreView(QWidget):
 
         # 书籍列表 + 详情
         self.table.setStyleSheet(
-            f"QTableWidget{{background-color:{p['card']};color:{p['text']};"
+            f"QTableView{{background-color:{p['card']};color:{p['text']};"
             f"border:1px solid {p['line']};border-radius:10px;gridline-color:{p['line']};}}"
             f"QHeaderView::section{{background-color:{p['input']};color:{p['dim']};"
             "border:none;padding:6px;font-size:11px;}"
-            f"QTableWidget::item{{padding:6px;border-bottom:1px solid {p['line']};}}"
-            f"QTableWidget::item:selected{{background-color:{_with_alpha(p['accent'], 70)};color:{p['text']};}}")
+            f"QTableView::item{{padding:6px;border-bottom:1px solid {p['line']};}}"
+            f"QTableView::item:selected{{background-color:{_with_alpha(p['accent'], 70)};color:{p['text']};}}")
         self.detail_panel.setStyleSheet(
             f"QFrame#detailPanel{{background-color:{p['card']};border:1px solid {p['line']};"
             "border-radius:10px;}")
@@ -432,17 +433,29 @@ class CalibreView(QWidget):
         content.setSpacing(9)
         self.list_stack = QStackedWidget()
 
-        self.table = QTableWidget()
         self.COLUMNS = ("cb.col.title", "cb.col.author", "cb.col.format")
-        self.table.setColumnCount(len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels([tr(k) for k in self.COLUMNS])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        # Calibre 书库动辄几千上万本：QTableWidget 逐格建 item 既会冻结主线程，
+        # 又会在约 300 个 item 后触发 none_dealloc 致命错误。改按需取数的模型。
+        self.table = QTableView()
+        self._model = VirtualTableModel(
+            [tr(k) for k in self.COLUMNS],
+            [
+                lambda b, r: getattr(b, "title", ""),
+                lambda b, r: getattr(b, "authors", ""),
+                lambda b, r: getattr(b, "format_text", ""),
+            ],
+            self,
+            user_role=lambda b, r: r,
+        )
+        self.table.setModel(self._model)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.doubleClicked.connect(self.edit_selected)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.table.selectionModel().selectionChanged.connect(self._on_selection_changed)
         self.list_stack.addWidget(self.table)
 
         self.empty_widget = QWidget()
@@ -582,7 +595,7 @@ class CalibreView(QWidget):
         self.stat_format.findChild(QLabel, "cap").setText(tr("cb.stat_formats"))
         for lbl in self._detail_meta_labels:
             lbl.setText(tr(lbl._key))
-        self.table.setHorizontalHeaderLabels([tr(k) for k in self.COLUMNS])
+        self._model.set_headers([tr(k) for k in self.COLUMNS])
         self._detect()
         self._on_selection_changed()
 
@@ -668,20 +681,8 @@ class CalibreView(QWidget):
     def _on_books(self, books: List[BookEntry]) -> None:
         self.progress.setValue(100)
         self.books = books
-        # Calibre 书库动辄几千上万本：逐格 setItem 会让表格每格都重排/重绘，
-        # 主线程连续建 N×3 个 QTableWidgetItem 期间整窗冻结（Windows「未响应」）。
-        # 关闭更新直到全部填充完再一次性刷新，实测大列表耗时大幅下降。
-        self.table.setUpdatesEnabled(False)
-        try:
-            self.table.setRowCount(len(books))
-            for r, b in enumerate(books):
-                vals = [b.title, b.authors, b.format_text]
-                for c, v in enumerate(vals):
-                    item = QTableWidgetItem(str(v))
-                    item.setData(Qt.UserRole, r)
-                    self.table.setItem(r, c, item)
-        finally:
-            self.table.setUpdatesEnabled(True)
+        # 一次 modelReset 换全量数据：视图只绘制可见行，上万本也不建多余 item。
+        self._model.set_rows(books)
         # 统计卡
         self.stat_total.findChild(QLabel, "num").setText(str(len(books)))
         n_epub = sum(1 for b in books if any(f.lower() == ".epub" for f in b.formats))
@@ -703,7 +704,7 @@ class CalibreView(QWidget):
         QMessageBox.critical(self, tr("cb.load_failed"), message)
 
     def _selected_book(self) -> Optional[BookEntry]:
-        row = self.table.currentRow()
+        row = self.table.currentIndex().row()
         if 0 <= row < len(self.books):
             return self.books[row]
         return None

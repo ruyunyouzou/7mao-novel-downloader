@@ -429,6 +429,30 @@ class TaskCard(_CardBase):
         self.vol_summary.setText(f"分卷进度 · {done}/{n} 卷完成")
 
     def update_data(self, task: Dict[str, Any], selected: bool = False) -> None:
+        # 签名缓存：数据没变就整段跳过，避免重复 setPixmap/setStyleSheet
+        # 触发 PySide6 none_dealloc（实测同批卡片重复 update 数次即崩）。
+        # 队列每次下载进度回调、筛选、刷新都会遍历所有卡片；把展示相关字段
+        # 全纳入签名，任一变化仍会正常更新。
+        try:
+            vps_sig = tuple(
+                (str(v.get("status") or ""), v.get("progress"), str(v.get("name") or ""))
+                for v in ((task.get("extra") or {}).get("volumes_progress") or [])
+            )
+        except Exception:  # noqa: BLE001
+            vps_sig = ()
+        elapsed_sig = task.get("elapsed", "")
+        if task.get("status") == "downloading" and task.get("start_ts"):
+            elapsed_sig = round(time.time() - task["start_ts"], 1)
+        sig = (
+            task.get("id"), task.get("status"), task.get("format"),
+            task.get("progress"), task.get("message"), elapsed_sig,
+            task.get("created_at"), task.get("file_path"), selected, vps_sig,
+            str(task.get("book", {}) or {}),
+        )
+        if getattr(self, "_data_sig", None) == sig:
+            return
+        self._data_sig = sig  # type: ignore[attr-defined]
+
         self.item_id = task.get("id", "")
         status = task.get("status", "waiting")
         book = task.get("book", {}) or {}
@@ -538,6 +562,10 @@ class TaskCard(_CardBase):
 class QueueView(QWidget):
     """任务队列视图。"""
 
+    # 一屏最多建多少张卡片：实测 2000 个任务一次性建卡要 3.7 秒（主线程
+    # 冻结 → Windows「未响应」），分批渲染首次只建一页，其余点「加载更多」。
+    PAGE_SIZE = 100
+
     task_finished = Signal(dict)   # 任务完成时通知主窗口（传任务 dict）
 
     def __init__(self, store: DataStore, get_downloader, parent=None) -> None:
@@ -546,6 +574,7 @@ class QueueView(QWidget):
         self.get_downloader = get_downloader  # 可调用，返回 DownloaderBase 或 None
         self._runners: Dict[str, DownloadWorker] = {}
         self._cards: Dict[str, TaskCard] = {}
+        self._visible_limit = self.PAGE_SIZE  # 当前渲染到第几条（分批加载）
         # 哔哩专用：任务级提速控制器（仅内存，不写盘，不进 task 字典）
         self._speed_controllers: Dict[str, Any] = {}
         self._selected_id = ""
@@ -678,6 +707,17 @@ class QueueView(QWidget):
 
         self.count_label = QLabel()
         layout.addWidget(self.count_label)
+        # 分批加载：任务多时只渲染前 N 张卡片，点这里再追加一页
+        self.btn_more = QPushButton(tr("queue.load_more", n=0))
+        self.btn_more.setObjectName("queueAction")
+        self.btn_more.clicked.connect(self._load_more)
+        self.btn_more.setVisible(False)
+        layout.addWidget(self.btn_more)
+
+    def _load_more(self) -> None:
+        """追加下一页任务卡片（已有卡片复用 + 签名缓存挡住重复 update）。"""
+        self._visible_limit += self.PAGE_SIZE
+        self.refresh()
 
     def _build_volume_panel(self, parent_layout) -> None:
         """构造底部常驻分卷进度面板：标题行（折叠/翻页）+ 每卷进度网格。
@@ -1196,8 +1236,14 @@ class QueueView(QWidget):
         tasks = self.store.queue_all()
         self.stack.setCurrentIndex(0 if tasks else 1)
 
-        ids = {t.get("id") for t in tasks}
-        # 移除已不存在的卡片
+        # 分批渲染：活跃任务（下载中/等待/暂停）必须可见，排在前面；
+        # 已完成/失败的按原顺序排在后面。只给前 _visible_limit 条建卡片。
+        active_states = ("downloading", "waiting", "paused")
+        ordered = ([t for t in tasks if t.get("status") in active_states]
+                   + [t for t in tasks if t.get("status") not in active_states])
+        visible = ordered[:self._visible_limit]
+        ids = {t.get("id") for t in visible}
+        # 移除已不存在或已翻出可见范围的卡片
         for tid, card in list(self._cards.items()):
             if tid not in ids:
                 self.card_layout.removeWidget(card)
@@ -1210,8 +1256,9 @@ class QueueView(QWidget):
             if tid not in ids and tid not in self._runners:
                 self._speed_controllers.pop(tid, None)
 
-        # 复用 / 新建卡片，只更新内容，避免频繁重建造成闪烁
-        for t in tasks:
+        # 复用 / 新建卡片，只更新内容。卡片自身有数据签名缓存，数据没变
+        # 会整段跳过，避免重复 setPixmap/setStyleSheet 触发 none_dealloc。
+        for t in visible:
             tid = t.get("id", "")
             card = self._cards.get(tid)
             if card is None:
@@ -1221,11 +1268,16 @@ class QueueView(QWidget):
                 self.card_layout.insertWidget(self.card_layout.count() - 1, card)
             card.update_data(t, tid == self._selected_id)
 
+        remain = len(ordered) - len(visible)
+        self.btn_more.setVisible(remain > 0)
+        if remain > 0:
+            self.btn_more.setText(tr("queue.load_more", n=remain))
+
         # 方案B：底部常驻分卷进度面板（纯展示，异常已内部兜底）
         self._refresh_volume_panel(tasks)
 
         active = sum(
-            1 for t in tasks if t.get("status") in ("waiting", "downloading", "paused")
+            1 for t in tasks if t.get("status") in active_states
         )
         self.count_label.setText(tr(
             "queue.count", n=len(tasks), active=active,
@@ -1243,6 +1295,7 @@ class QueueView(QWidget):
         self.btn_remove.setText(tr("queue.remove"))
         self.btn_clear_unfinished.setText(tr("queue.clear_unfinished"))
         self.btn_go_search.setText(tr("queue.go_search"))
+        self.btn_more.setText(tr("queue.load_more", n=0))
         self.empty_title.setText(tr("queue.empty_title"))
         self.empty_hint.setText(tr("queue.empty_hint"))
         # 分卷明细面板：翻页/折叠按钮此前是中文硬编码，且不在重译范围内

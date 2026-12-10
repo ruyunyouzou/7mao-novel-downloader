@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QTimer, QSize
 from PySide6.QtGui import QIcon, QKeySequence, QShortcut, QColor
-from PySide6.QtWidgets import QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QLabel, QTextEdit, QProgressBar, QMessageBox, QComboBox, QSpinBox, QScrollArea, QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QColorDialog
+from PySide6.QtWidgets import QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QLineEdit, QPushButton, QTableView, QLabel, QTextEdit, QProgressBar, QMessageBox, QComboBox, QSpinBox, QScrollArea, QCheckBox, QSystemTrayIcon, QMenu, QStackedWidget, QColorDialog
 
 try:
     from shiboken6 import isValid as _qt_is_valid
@@ -27,7 +27,7 @@ except Exception:  # noqa: BLE001
 
 
 from .plugin import PluginManager, Hook, DownloadResult
-from .workers import SearchWorker, DownloadWorker, DetailWorker
+from .workers import SearchWorker, DownloadWorker, DetailWorker, BookIdResolveWorker
 from . import filedialogs as _fd
 from .datastore import DataStore
 from .i18n import tr, manager as i18n_manager, LANGUAGES
@@ -51,6 +51,7 @@ def _source_label(key: str) -> str:
     return _SOURCE_LABELS[_SOURCE_KEYS.index(key)] if key in _SOURCE_KEYS else "七猫"
 from .version import VERSION_LABEL
 from .views import ShelfView, QueueView, HistoryView, ReaderView, StatsView
+from .virtual_table import VirtualTableModel
 from .widgets import TitleBar, Card, section_title, hint_label
 from .side_nav import SideNavWidget
 from . import motion, notify_core
@@ -100,6 +101,7 @@ class MainWindow(QMainWindow):
         self.search_worker: Optional[SearchWorker] = None
         self.download_worker: Optional[DownloadWorker] = None
         self.detail_worker: Optional[DetailWorker] = None
+        self.id_resolve_worker = None  # ID 直达 / 批量下载的后台解析线程
         # 详情渲染缓存：主题切换时只重着色、不重发网络请求（原 _load_detail 会
         # 触发详情接口 + get_catalog 两次网络往返，是切主题卡顿两秒的主因）。
         self._detail_cache: Optional[Dict[str, Any]] = None
@@ -698,13 +700,22 @@ class MainWindow(QMainWindow):
         left_layout.addLayout(pager)
         self._update_pager_ui(True)
 
-        # 隐藏的兼容表格（保留数据供详情/选择逻辑使用，不显示）
-        self.result_table = QTableWidget()
-        self.result_table.setColumnCount(4)
-        self.result_table.setHorizontalHeaderLabels([
-            tr("search.col_title"), tr("search.col_author"),
-            tr("search.col_words"), tr("search.col_id"),
-        ])
+        # 隐藏的兼容表格（保留数据供详情/选择逻辑使用，不显示）。
+        # 改虚拟化模型：搜索结果多时，原 QTableWidget 逐格建 item 会触发
+        # none_dealloc 致命错误，且主线程被无谓的建控件占满。
+        self.result_table = QTableView()
+        self.result_model = VirtualTableModel(
+            [tr("search.col_title"), tr("search.col_author"),
+             tr("search.col_words"), tr("search.col_id")],
+            [
+                lambda item, r: item.get("title") or "",
+                lambda item, r: item.get("author") or "",
+                lambda item, r: item.get("words_num") or "",
+                lambda item, r: item.get("id") or "",
+            ],
+            self,
+        )
+        self.result_table.setModel(self.result_model)
         self.result_table.hide()
         left_layout.addWidget(self.result_table)
         splitter.addWidget(left)
@@ -2178,7 +2189,7 @@ class MainWindow(QMainWindow):
                      and self.search_worker.isRunning())
             self._update_pager_ui(not _busy)
         self.result_hint.setText(tr("search.recommend_hint"))
-        self.result_table.setHorizontalHeaderLabels([
+        self.result_model.set_headers([
             tr("search.col_title"), tr("search.col_author"),
             tr("search.col_words"), tr("search.col_id"),
         ])
@@ -2568,7 +2579,7 @@ class MainWindow(QMainWindow):
         """
         try:
             self.search_results = []
-            self.result_table.setRowCount(0)
+            self.result_model.set_rows([])
             if hasattr(self, "card_list"):
                 self.card_list.set_books([])
             self.current_book = None
@@ -2798,15 +2809,9 @@ class MainWindow(QMainWindow):
         self.pm.emit(Hook.ON_SEARCH, keyword, results)
         self.search_results = results
 
-        # 隐藏表格保持数据同步（供插件与兼容逻辑读取）
-        self.result_table.setRowCount(len(results))
-        for row, item in enumerate(results):
-            self.result_table.setItem(row, 0, QTableWidgetItem(str(item.get("title") or "")))
-            self.result_table.setItem(row, 1, QTableWidgetItem(str(item.get("author") or "")))
-            # 文库8/浏览器兜底结果无 words_num 字段，硬取会 KeyError 导致整个
-            # 搜索结果渲染失败（表现：搜到了却空白）。统一用 get 兜底。
-            self.result_table.setItem(row, 2, QTableWidgetItem(str(item.get("words_num") or "")))
-            self.result_table.setItem(row, 3, QTableWidgetItem(str(item.get("id") or "")))
+        # 隐藏表格保持数据同步（供插件与兼容逻辑读取）。虚拟化模型按需取数，
+        # getter 内统一用 get 兜底，避免文库8/浏览器兜底结果缺字段时整页空白。
+        self.result_model.set_rows(results)
 
         # 卡片列表（用户实际看到的区域）：暂停重绘，避免 clear→重建的闪烁
         self.card_list.setUpdatesEnabled(False)
@@ -2878,7 +2883,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, tr("search.failed_title"), message)
 
     def _on_row_selected(self) -> None:
-        row = self.result_table.currentRow()
+        row = self.result_table.currentIndex().row()
         if 0 <= row < len(self.search_results):
             book = self.search_results[row]
             self.current_book = book
@@ -2963,45 +2968,90 @@ class MainWindow(QMainWindow):
             "source": "qimao",
         }
 
+    def _resolve_ids_async(self, items: list, on_one, on_finish) -> None:
+        """在后台线程批量解析书 ID，解析结果回到主线程执行 UI 操作。
+
+        ``_book_from_id`` 对每个 ID 发同步网络请求（fetch_detail/fetch_cover/
+        get_book_info），每本几秒。原实现在 UI 线程里循环调用，批量 20 本就是
+        20 次串行网络请求，主线程冻结几十秒 → Windows「未响应」。
+        ``on_one(book, bid, src)`` / ``on_finish(ok, fail)`` 都在主线程执行。
+        """
+        old = getattr(self, "id_resolve_worker", None)
+        if old is not None and self._is_alive(old) and old.isRunning():
+            old.requestInterruption()  # 协作式取消，不 terminate
+        w = BookIdResolveWorker(self._book_from_id, items, self)
+        counts = {"ok": 0, "fail": 0}
+
+        def _one(book, bid, src):
+            counts["ok"] += 1
+            try:
+                on_one(book, bid, src)
+            except Exception as exc:  # noqa: BLE001
+                counts["ok"] -= 1
+                counts["fail"] += 1
+                from .logutil import log_error
+                log_error(f"书 ID 处理失败 {bid}", exc, tag="link")
+
+        def _fail(err, bid):
+            counts["fail"] += 1
+            from .logutil import log_error
+            log_error(f"书 ID 解析失败 {bid}: {err}", None, tag="link")
+
+        def _done():
+            on_finish(counts["ok"], counts["fail"])
+
+        def _recycle(ww=w):
+            if getattr(self, "id_resolve_worker", None) is ww:
+                self.id_resolve_worker = None
+
+        w.one_done.connect(_one)
+        w.one_failed.connect(_fail)
+        w.all_done.connect(_done)
+        w.finished_run.connect(_recycle)
+        self.id_resolve_worker = w
+        w.start()
+
     def _load_book_by_id(self, book_id: str, source: str = "") -> None:
-        """根据书 ID 直达：拉取详情并展示，无需搜索。"""
+        """根据书 ID 直达：拉取详情并展示，无需搜索（解析在后台线程）。"""
         if not book_id:
             return
-        try:
-            book = self._book_from_id(book_id, source)
+        self.log("正在解析书 ID…")
+
+        def on_one(book, bid, src):
             self.current_book = book
             self._load_detail(book)
-            self.log(f"已直达：《{book.get('title') or book_id}》(ID {book_id})")
-        except Exception as exc:  # noqa: BLE001
-            from .logutil import log_error
-            log_error(f"书 ID 直达失败 {book_id}", exc, tag="link")
-            QMessageBox.warning(self, tr("search.direct_failed_title"),
-                              tr("search.direct_failed_body", exc=exc))
+            self.log(f"已直达：《{book.get('title') or bid}》(ID {bid})")
+
+        def on_finish(ok, fail):
+            if not ok:
+                QMessageBox.warning(self, tr("search.direct_failed_title"),
+                                    tr("search.direct_failed_body", exc=f"ID {book_id}"))
+
+        self._resolve_ids_async([(book_id, source)], on_one, on_finish)
 
     def _bulk_download(self, book_ids: List[str],
                        sources: Optional[List[str]] = None) -> None:
-        """批量下载：把多个书 ID 依次解析后加入队列（支持混合书源）。"""
+        """批量下载：后台解析书 ID 后逐个加入队列（支持混合书源）。"""
         if self.pm.get_downloader() is None:
             QMessageBox.information(self, tr("common.no_kernel_title"), tr("common.no_kernel_body"))
             return
         dc = getattr(self, "direct_format_combo", None)
         fmt = dc.currentText() if dc is not None else self.format_combo.currentText()
-        added, failed = 0, 0
-        for idx, bid in enumerate(book_ids):
-            try:
-                src = sources[idx] if sources and idx < len(sources) else ""
-                book = self._book_from_id(bid, src)
-                self.queue_view.add_task(book, self.resolve_save_dir(book.get("source", "")), fmt)
-                added += 1
-            except Exception as exc:  # noqa: BLE001
-                from .logutil import log_error
-                log_error(f"批量下载解析失败 {bid}", exc, tag="bulk")
-                failed += 1
-        self.log(f"批量下载：已加入 {added} 本，失败 {failed} 本")
-        QMessageBox.information(self, tr("queue.batch_title"),
-                                tr("queue.batch_body", added=added, failed=failed))
-        if added:
-            self.tabs.setCurrentWidget(self.queue_view)
+        items = [(bid, sources[idx] if sources and idx < len(sources) else "")
+                 for idx, bid in enumerate(book_ids)]
+        self.log(f"正在解析 {len(items)} 个书 ID…")
+
+        def on_one(book, bid, src):
+            self.queue_view.add_task(book, self.resolve_save_dir(book.get("source", "")), fmt)
+
+        def on_finish(added, failed):
+            self.log(f"批量下载：已加入 {added} 本，失败 {failed} 本")
+            QMessageBox.information(self, tr("queue.batch_title"),
+                                    tr("queue.batch_body", added=added, failed=failed))
+            if added:
+                self.tabs.setCurrentWidget(self.queue_view)
+
+        self._resolve_ids_async(items, on_one, on_finish)
 
     def _toggle_bookmark(self) -> None:
         """收藏/取消收藏当前书籍。"""
