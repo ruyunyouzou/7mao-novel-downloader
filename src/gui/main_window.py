@@ -2312,7 +2312,10 @@ class MainWindow(QMainWindow):
                      getattr(self, "help_view", None),
                      getattr(self, "limitations_view", None),
                      getattr(self, "changelog_view", None),
-                     getattr(self, "gui_rule_view", None)):
+                     getattr(self, "gui_rule_view", None),
+                     # 插件管理页此前漏在名单外：切语言后整页仍是旧语言
+                     # （实测 106 项文字 0 项变化），用户会以为语言没切成功。
+                     getattr(self, "plugins_view", None)):
             retranslate = getattr(view, "retranslate", None)
             if callable(retranslate):
                 try:

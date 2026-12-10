@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QThread, Signal, QRectF, QTimer, QUrl, QDate, QSize
@@ -1324,7 +1325,11 @@ class DashboardWorker(QThread):
                     float(cont.get("progress") or 0),
                     {"title": cont.get("title", ""), "source": "weread"},
                 )
-                self.store.settings_set("weread_last_sync", 1)
+                # 记为时间戳（原实现存常量 1，等于只写不读的半成品：
+                # 界面从来没有展示过「上次同步」，键也从未被读回）。
+                self.store.settings_set(
+                    "weread_last_sync",
+                    time.strftime("%Y-%m-%d %H:%M"))
             self.finished.emit(data)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
@@ -1476,6 +1481,10 @@ class WereadView(QWidget):
         left.addWidget(self.title_lbl)
         self._greet_lbl = _lbl(greeting_by_time(), WR_DIM, 12)
         left.addWidget(self._greet_lbl)
+        # 「上次同步」：weread_last_sync 此前只写不读，等于功能半成品。
+        self._last_sync_lbl = _lbl("", WR_DIM, 11)
+        left.addWidget(self._last_sync_lbl)
+        self._refresh_last_sync()
         self.login_lbl = _lbl("", WR_DIM, 11)
         left.addWidget(self.login_lbl)
         head.addLayout(left)
@@ -1735,16 +1744,32 @@ class WereadView(QWidget):
     def _on_dashboard_done(self, data: Dict[str, Any]) -> None:
         self.btn_refresh.setEnabled(True)
         self._render(data)
+        self._refresh_last_sync()
         errs = data.get("errors") or []
         if errs:
             self.status_lbl.setText(tr("weread.sync_partial", errors="；".join(errs[:3])))
         else:
             self.status_lbl.setText(tr("weread.synced"))
 
+    def _refresh_last_sync(self) -> None:
+        """显示上次成功同步的时间（读 weread_last_sync）。
+
+        历史数据里该键存的是常量 1（旧实现的半成品），读到时视为「未知」
+        而不是显示成「1」。
+        """
+        lbl = getattr(self, "_last_sync_lbl", None)
+        if lbl is None:
+            return
+        raw = str(self.store.settings_get("weread_last_sync", "") or "")
+        if raw and raw != "1":
+            lbl.setText(tr("weread.last_sync", t=raw))
+        else:
+            lbl.setText(tr("weread.never_synced"))
+
     def _on_dashboard_failed(self, message: str) -> None:
         self.btn_refresh.setEnabled(True)
-        self.status_lbl.setText(f"同步失败：{message}")
-        self.log(f"同步失败：{message}")
+        self.status_lbl.setText(tr("weread.sync_failed", msg=message))
+        self.log(tr("weread.sync_failed", msg=message))
 
     def _render(self, data: Dict[str, Any]) -> None:
         self._dash_data = data

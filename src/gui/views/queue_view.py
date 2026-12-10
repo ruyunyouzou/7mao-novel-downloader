@@ -708,7 +708,7 @@ class QueueView(QWidget):
         self.vol_panel_title.setObjectName("queueVolPanelTitle")
         title_row.addWidget(self.vol_panel_title, 1)
 
-        self.vol_page_prev = QPushButton("上一页")
+        self.vol_page_prev = QPushButton(tr("queue.vol_prev_short"))
         self.vol_page_prev.setObjectName("queueVolPageBtn")
         self.vol_page_prev.setToolTip(tr("queue.vol_prev"))
         self.vol_page_prev.setStyleSheet("padding: 0px 6px; font-size: 10px;")
@@ -716,7 +716,7 @@ class QueueView(QWidget):
         self.vol_page_label.setObjectName("queueVolPanelPage")
         self.vol_page_label.setAlignment(Qt.AlignCenter)
         self.vol_page_label.setMinimumWidth(40)
-        self.vol_page_next = QPushButton("下一页")
+        self.vol_page_next = QPushButton(tr("queue.vol_next_short"))
         self.vol_page_next.setObjectName("queueVolPageBtn")
         self.vol_page_next.setToolTip(tr("queue.vol_next"))
         self.vol_page_next.setStyleSheet("padding: 0px 6px; font-size: 10px;")
@@ -725,7 +725,7 @@ class QueueView(QWidget):
         self.vol_page_prev.clicked.connect(lambda: self._vol_panel_turn(-1))
         self.vol_page_next.clicked.connect(lambda: self._vol_panel_turn(1))
 
-        self.vol_panel_toggle = QPushButton("收起 ▲")
+        self.vol_panel_toggle = QPushButton(tr("queue.vol_collapse"))
         self.vol_panel_toggle.setObjectName("queueVolPageBtn")
         self.vol_panel_toggle.setToolTip(tr("queue.vol_toggle"))
         self.vol_panel_toggle.setStyleSheet("padding: 0px 6px; font-size: 10px;")
@@ -774,7 +774,9 @@ class QueueView(QWidget):
         """折叠/展开分卷明细；标题行与翻页控件始终保留。"""
         self._vol_panel_collapsed = not self._vol_panel_collapsed
         self.vol_panel_body.setVisible(not self._vol_panel_collapsed)
-        self.vol_panel_toggle.setText("展开 ▼" if self._vol_panel_collapsed else "收起 ▲")
+        self.vol_panel_toggle.setText(
+            tr("queue.vol_expand") if self._vol_panel_collapsed
+            else tr("queue.vol_collapse"))
 
     def _refresh_volume_panel(self, tasks: list) -> None:
         """用当前所有分卷任务的逐卷明细填充常驻面板（纯读取展示）。"""
@@ -1243,5 +1245,17 @@ class QueueView(QWidget):
         self.btn_go_search.setText(tr("queue.go_search"))
         self.empty_title.setText(tr("queue.empty_title"))
         self.empty_hint.setText(tr("queue.empty_hint"))
+        # 分卷明细面板：翻页/折叠按钮此前是中文硬编码，且不在重译范围内
+        if hasattr(self, "vol_page_prev"):
+            self.vol_page_prev.setText(tr("queue.vol_prev_short"))
+            self.vol_page_prev.setToolTip(tr("queue.vol_prev"))
+        if hasattr(self, "vol_page_next"):
+            self.vol_page_next.setText(tr("queue.vol_next_short"))
+            self.vol_page_next.setToolTip(tr("queue.vol_next"))
+        if hasattr(self, "vol_panel_toggle"):
+            self.vol_panel_toggle.setToolTip(tr("queue.vol_toggle"))
+            self.vol_panel_toggle.setText(
+                tr("queue.vol_expand") if getattr(self, "_vol_panel_collapsed", False)
+                else tr("queue.vol_collapse"))
         # 卡片内的状态 / 耗时文案由 update_data 重新 tr() 生成
         self.refresh()

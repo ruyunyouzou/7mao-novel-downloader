@@ -253,6 +253,20 @@ class PluginCard(QFrame):
         self.toggle_btn.setText(
             tr("plugins.enabled") if self.enabled else tr("plugins.disabled"))
 
+    def retranslate(self) -> None:
+        """切语言后刷新卡片上所有 tr() 文案。
+
+        卡片是 reload() 里按 meta 现建的，之前切语言只重建了页面框架，
+        卡片上的「已启用 / 已禁用 / 卸载」仍是旧语言（实测 36 项没变）。
+        """
+        self._refresh_toggle_text()
+        self.core_badge.setText(tr("plugins.core_builtin"))
+        self.uninstall_btn.setText(tr("plugins.uninstall"))
+        if self.core_builtin:
+            self.toggle_btn.setToolTip(tr("plugins.core_no_disable"))
+        if self.builtin:
+            self.uninstall_btn.setToolTip(tr("plugins.builtin_no_uninstall"))
+
     def set_toggled(self, callback) -> None:
         self.toggle_btn.clicked.connect(callback)
 
@@ -702,4 +716,6 @@ class PluginsView(QWidget):
                 if k == cat_key:
                     hdr._text.setText(tr(title_key))
                     break
+        # reload() 会清空并按新语言重建全部卡片，卡片内文案由 PluginCard
+        # 构造时 tr() 生成，此处无需再单独重译。
         self.reload()

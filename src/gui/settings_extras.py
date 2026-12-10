@@ -212,17 +212,17 @@ def build_extras(win) -> QWidget:
     win.auto_calibre_check = QCheckBox(tr("extras.autorun_calibre"))
     win.auto_calibre_check.setChecked(bool(store.settings_get("auto_calibre", False)))
     win.auto_calibre_check.stateChanged.connect(
-        lambda s: store.settings_set("auto_calibre", bool(s)))
+        lambda _s, _c=win.auto_calibre_check: store.settings_set("auto_calibre", _c.isChecked()))
     al.addWidget(win.auto_calibre_check)
     win.auto_weread_check = QCheckBox(tr("extras.autorun_weread"))
     win.auto_weread_check.setChecked(bool(store.settings_get("auto_weread", False)))
     win.auto_weread_check.stateChanged.connect(
-        lambda s: store.settings_set("auto_weread", bool(s)))
+        lambda _s, _c=win.auto_weread_check: store.settings_set("auto_weread", _c.isChecked()))
     al.addWidget(win.auto_weread_check)
     win.auto_verify_check = QCheckBox(tr("extras.autorun_verify"))
     win.auto_verify_check.setChecked(bool(store.settings_get("auto_verify_epub", True)))
     win.auto_verify_check.stateChanged.connect(
-        lambda s: store.settings_set("auto_verify_epub", bool(s)))
+        lambda _s, _c=win.auto_verify_check: store.settings_set("auto_verify_epub", _c.isChecked()))
     al.addWidget(win.auto_verify_check)
     root.addWidget(auto_card)
 
@@ -246,7 +246,7 @@ def build_extras(win) -> QWidget:
     win.tray_check = QCheckBox(tr("extras.tray"))
     win.tray_check.setChecked(bool(store.settings_get("tray_enabled", True)))
     win.tray_check.setToolTip(tr("extras.tray_tip"))
-    win.tray_check.stateChanged.connect(lambda s: store.settings_set("tray_enabled", bool(s)))
+    win.tray_check.stateChanged.connect(lambda _s, _c=win.tray_check: store.settings_set("tray_enabled", _c.isChecked()))
     rl.addWidget(win.tray_check)
     # 关闭窗口即退出程序：默认开启，避免进程常驻占用安装目录导致旧版本无法删除/覆盖。
     # 关闭此项且启用托盘时，关闭窗口才会最小化到托盘、后台继续下载。
@@ -254,13 +254,13 @@ def build_extras(win) -> QWidget:
     win.quit_on_close_check.setChecked(bool(store.settings_get("quit_on_close", True)))
     win.quit_on_close_check.setToolTip(tr("extras.quit_on_close_tip"))
     win.quit_on_close_check.stateChanged.connect(
-        lambda s: store.settings_set("quit_on_close", bool(s)))
+        lambda _s, _c=win.quit_on_close_check: store.settings_set("quit_on_close", _c.isChecked()))
     rl.addWidget(win.quit_on_close_check)
     # 界面动效（页面过渡 / 滑动指示条 / 平滑滚动 / 进度条缓动）
     win.motion_check = QCheckBox(tr("extras.motion_enable"))
     win.motion_check.setChecked(bool(store.settings_get("ui_motion", True)))
     win.motion_check.stateChanged.connect(
-        lambda s: store.settings_set("ui_motion", bool(s)))
+        lambda _s, _c=win.motion_check: store.settings_set("ui_motion", _c.isChecked()))
     rl.addWidget(win.motion_check)
     level_row = QHBoxLayout()
     level_row.addWidget(_hint(tr("extras.motion_level")))
@@ -280,7 +280,7 @@ def build_extras(win) -> QWidget:
     win.low_power_check = QCheckBox(tr("extras.motion_low_power"))
     win.low_power_check.setChecked(bool(store.settings_get("ui_low_power", False)))
     win.low_power_check.stateChanged.connect(
-        lambda s: store.settings_set("ui_low_power", bool(s)))
+        lambda _s, _c=win.low_power_check: store.settings_set("ui_low_power", _c.isChecked()))
     rl.addWidget(win.low_power_check)
     # 界面抗锯齿（图标/圆角/渐变光效/文字边缘更精细，默认开）
     from . import render_quality
@@ -376,7 +376,8 @@ def build_extras(win) -> QWidget:
     win.auto_update_check = QCheckBox(tr("extras.auto_update"))
     win.auto_update_check.setChecked(bool(store.settings_get("auto_update_check", False)))
     win.auto_update_check.stateChanged.connect(
-        lambda s: store.settings_set("auto_update_check", bool(s)))
+        lambda _s, _c=win.auto_update_check: store.settings_set(
+            "auto_update_check", _c.isChecked()))
     ml.addWidget(win.auto_update_check)
     row_misc = QHBoxLayout()
     win.btn_check_update = QPushButton(tr("extras.check_update"))

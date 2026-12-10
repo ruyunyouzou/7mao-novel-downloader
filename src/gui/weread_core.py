@@ -586,22 +586,28 @@ def build_dashboard(client: WeReadClient) -> Dict[str, Any]:
 
 def tr_month(idx: int) -> str:
     """最近 6 段里第 idx 段的标签（0 最早 → 5 最近）。"""
-    labels = ["30天前", "25天前", "20天前", "15天前", "10天前", "最近5天"]
-    return labels[idx] if 0 <= idx < len(labels) else ""
+    from .i18n import tr
+    keys = ["weread.m30", "weread.m25", "weread.m20",
+            "weread.m15", "weread.m10", "weread.m5"]
+    return tr(keys[idx]) if 0 <= idx < len(keys) else ""
 
 
 def greeting_by_time() -> str:
-    """按当前时段返回问候语，复刻截图副标题。"""
+    """按当前时段返回问候语，复刻截图副标题。
+
+    文案走 i18n：此前是硬编码中文，切到英文/俄文后仪表盘副标题仍是中文。
+    """
+    from .i18n import tr
     hour = time.localtime().tm_hour
     if 5 <= hour < 11:
-        return "早上好，读一会儿吧"
+        return tr("weread.greet_morning")
     if 11 <= hour < 14:
-        return "午间小憩，读一会儿吧"
+        return tr("weread.greet_noon")
     if 14 <= hour < 18:
-        return "下午好，读一会儿吧"
+        return tr("weread.greet_afternoon")
     if 18 <= hour < 23:
-        return "晚上好，读一会儿吧"
-    return "夜深了，读一会儿吧"
+        return tr("weread.greet_evening")
+    return tr("weread.greet_night")
 
 
 # ---------------------------------------------------------------- 传书（导入）客户端

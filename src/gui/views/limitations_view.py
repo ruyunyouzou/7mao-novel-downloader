@@ -22,32 +22,18 @@ from ..widgets import nation_icon
 from ..i18n import tr
 
 
-# (图标, 标题, 状态, 状态色, 说明, 接入路径)
+# (图标, 名称 key, 状态 key, 状态色, 说明 key, 接入路径 key)
+# 文案全部走 i18n：本页此前整页中文硬编码且没有 retranslate()，切语言后
+# 仍是全中文（实测），是 i18n 覆盖最完整的一处缺口。
 ITEMS: List[Tuple[str, str, str, str, str, str]] = [
-    (
-        "sumeru", "漫画 / 短剧下载", "暂无稳定数据源", WARN,
-        "七猫官方没有公开的漫画与短剧接口，现有开源协议也无法覆盖这类资源。"
-        "因此没有可靠的下载链路，不做假的占位下载。",
-        "接入路径：需先拿到稳定的章节/资源列表与文件接口，再复用本项目的任务队列与输出模块。",
-    ),
-    (
-        "fontaine", "AI 音色 / 有声书", "官方授权音色不可得", WARN,
-        "七猫的官方听书音色属于在线服务，需要账号体系与音频接口授权，无法直接复用。"
-        "当前阅读器已提供 12 款基于 edge-tts 神经网络声线的二次元风格音色（风格演绎，非版权角色原声克隆），联网可用，离线回退系统 TTS。",
-        "真正的角色原声克隆模型（如 GPT-SoVITS 角色音色）多为 CC-BY-NC 协议、体积数百 GB 且需显卡推理，无法合法打包进本软件；如需官方音色请走正规授权渠道。",
-    ),
-    (
-        "inazuma", "移动端 Android / iOS", "技术栈不同", ACCENT,
-        "本项目是 PySide6 桌面应用，无法直接运行在手机上。"
-        "移动端需要独立的工程与构建流程。",
-        "接入路径：可复用 gui/qimao_core.py 的协议层，用移动端框架另行开发界面。",
-    ),
-    (
-        "natlan", "镜像加速", "小说下载暂无镜像", TEXT_DIM,
-        "软件的镜像加速仅用于「检查更新 / 下载安装包」：内置 GitHub 官方与 ghfast / gh-proxy / ghproxy.net 三个国内镜像渠道。"
-        "小说正文下载不涉及镜像加速——七猫走缓存 ZIP 链路（api-bc / api-ks 两个域名按接口分工），番茄走 fanqienovel.com 官方接口，均为单链路直连，目前稳定性足够。",
-        "接入路径：若未来某条链路出现访问故障，再在对应内核网络层增加备用域名回退；当前无可用镜像域名，不宜盲目添加失败路径。",
-    ),
+    ("sumeru", "limit.comic_name", "limit.comic_status", WARN,
+     "limit.comic_desc", "limit.comic_path"),
+    ("fontaine", "limit.tts_name", "limit.tts_status", WARN,
+     "limit.tts_desc", "limit.tts_path"),
+    ("inazuma", "limit.mobile_name", "limit.mobile_status", ACCENT,
+     "limit.mobile_desc", "limit.mobile_path"),
+    ("natlan", "limit.mirror_name", "limit.mirror_status", TEXT_DIM,
+     "limit.mirror_desc", "limit.mirror_path"),
 ]
 
 
@@ -72,14 +58,11 @@ class LimitationsView(QWidget):
         outer.setContentsMargins(20, 18, 20, 18)
         outer.setSpacing(14)
 
-        self.title = QLabel("尚未接入的功能")
+        self.title = QLabel(tr("limit.title"))
         self.title.setObjectName("limitTitle")
         outer.addWidget(self.title)
 
-        self.intro = QLabel(
-            "以下功能来自番茄小说下载器，但在七猫版中暂未实现。"
-            "这里说明原因与可行的接入路径 —— 不做无法真正工作的假功能。"
-        )
+        self.intro = QLabel(tr("limit.intro"))
         self.intro.setObjectName("limitIntro")
         self.intro.setWordWrap(True)
         outer.addWidget(self.intro)
@@ -92,19 +75,23 @@ class LimitationsView(QWidget):
         cards.setContentsMargins(2, 4, 8, 4)
         cards.setSpacing(12)
 
-        for icon, name, status, status_color, desc, path in ITEMS:
-            cards.addWidget(self._make_card(icon, name, status, status_color, desc, path))
+        self._cards: List[Tuple[QFrame, dict]] = []
+        for icon, name_key, status_key, status_color, desc_key, path_key in ITEMS:
+            card, labels = self._make_card(
+                icon, name_key, status_key, status_color, desc_key, path_key)
+            cards.addWidget(card)
+            self._cards.append((card, labels))
 
         cards.addStretch()
         scroll.setWidget(content)
         outer.addWidget(scroll, 1)
 
-        self.footer = QLabel("提示：这些能力也可以通过编写插件自行扩展，见「插件」页。")
+        self.footer = QLabel(tr("limit.footer"))
         self.footer.setObjectName("limitFooter")
         outer.addWidget(self.footer)
 
-    def _make_card(self, icon: str, name: str, status: str, status_color: str,
-                   desc: str, path: str) -> QFrame:
+    def _make_card(self, icon: str, name_key: str, status_key: str,
+                   status_color: str, desc_key: str, path_key: str):
         card = QFrame()
         card.setObjectName("limitCard")
         lay = QVBoxLayout(card)
@@ -119,31 +106,48 @@ class LimitationsView(QWidget):
         ico.setFixedSize(24, 24)
         head.addWidget(ico)
 
-        name_lbl = QLabel(name)
+        name_lbl = QLabel(tr(name_key))
         name_lbl.setObjectName("limitCardName")
         head.addWidget(name_lbl)
 
-        badge = QLabel(status)
+        badge = QLabel(tr(status_key))
         badge.setObjectName("limitCardBadge")
         badge.setProperty("tone", status_color)
-        badge.setToolTip(status)
+        badge.setToolTip(tr(status_key))
         head.addWidget(badge)
         head.addStretch()
         lay.addLayout(head)
 
-        desc_lbl = QLabel(desc)
+        desc_lbl = QLabel(tr(desc_key))
         desc_lbl.setObjectName("limitCardDesc")
         desc_lbl.setWordWrap(True)
         desc_lbl.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
         lay.addWidget(desc_lbl)
 
-        path_lbl = QLabel(path)
+        path_lbl = QLabel(tr(path_key))
         path_lbl.setObjectName("limitCardPath")
         path_lbl.setWordWrap(True)
         lay.addWidget(path_lbl)
-        for lbl in (name_lbl, badge, desc_lbl, path_lbl):
-            self._card_labels.append(lbl)
-        return card
+        labels = {"name_key": name_key, "status_key": status_key,
+                  "name": name_lbl, "badge": badge,
+                  "desc": desc_lbl, "path": path_lbl,
+                  "desc_key": desc_key, "path_key": path_key}
+        self._card_labels.append(name_lbl)
+        self._card_labels += [badge, desc_lbl, path_lbl]
+        return card, labels
+
+    def retranslate(self) -> None:
+        """语言切换后重译本页全部文案（此前缺失，切语言后整页仍是中文）。"""
+        self.setWindowTitle(tr("common.feature_info"))
+        self.title.setText(tr("limit.title"))
+        self.intro.setText(tr("limit.intro"))
+        self.footer.setText(tr("limit.footer"))
+        for _card, lb in getattr(self, "_cards", []):
+            lb["name"].setText(tr(lb["name_key"]))
+            lb["badge"].setText(tr(lb["status_key"]))
+            lb["badge"].setToolTip(tr(lb["status_key"]))
+            lb["desc"].setText(tr(lb["desc_key"]))
+            lb["path"].setText(tr(lb["path_key"]))
 
     # ------------------------------------------------------------------ 主题
     def apply_colors(self) -> None:
