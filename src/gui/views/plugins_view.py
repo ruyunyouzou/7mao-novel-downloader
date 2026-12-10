@@ -289,12 +289,17 @@ class PluginCard(QFrame):
                 f"QPushButton#plugToggle{{background-color:{p['card2']};color:{p['dim']};"
                 f"border:1px solid {p['line']};border-radius:7px;padding:4px 0;font-size:10px;}}")
         if self.builtin:
+            # 内置插件不可卸载：文字用 dim 而非 faint（faint 在深色卡面上
+            # 对比度只有 2.3~2.5，10px 字号几乎看不见，用户会以为按钮坏了）。
+            # 同时给出悬停提示说明原因，而不是只留一个灰到底的按钮。
             self.uninstall_btn.setEnabled(False)
+            self.uninstall_btn.setToolTip(tr("plugins.builtin_no_uninstall"))
             self.uninstall_btn.setStyleSheet(
-                f"QPushButton#plugUninstall{{background-color:transparent;color:{p['faint']};"
+                f"QPushButton#plugUninstall{{background-color:transparent;color:{p['dim']};"
                 f"border:1px solid {p['line']};border-radius:7px;padding:4px 0;font-size:10px;}}")
         else:
             self.uninstall_btn.setEnabled(True)
+            self.uninstall_btn.setToolTip("")
             self.uninstall_btn.setStyleSheet(
                 f"QPushButton#plugUninstall{{background-color:transparent;color:{p['err']};"
                 f"border:1px solid {p['line']};border-radius:7px;padding:4px 0;font-size:10px;}}"

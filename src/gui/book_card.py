@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, QSize, QTimer
 from PySide6.QtGui import QPixmap, QImage, QPainter, QColor, QFont
 from PySide6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QListWidget,
@@ -31,6 +31,55 @@ _PLACEHOLDER_COVERS: dict[tuple[bool, float], QPixmap] = {}
 
 def _tag_text(tags: str) -> str:
     return "  ".join(f"[{t}]" for t in str(tags or "").split(",")[:6])
+
+
+def _label_wrapped_height(label, width: int) -> int:
+    """按下述宽度计算 QLabel 真实文本高度。
+
+    不用 ``label.heightForWidth()`` / ``sizeHint()``：文本刚 ``setText`` 时
+    Qt 的布局缓存还没刷新，两者都会返回旧文本（或 1 行）的高度，导致简介
+    最后一行被裁。这里直接用 QFontMetrics 现算，结果与绘制保持一致。
+    """
+    from PySide6.QtCore import QRect as _QRect
+    text = label.text()
+    fm = label.fontMetrics()
+    if not text:
+        return 0
+    if label.wordWrap():
+        rect = fm.boundingRect(_QRect(0, 0, max(40, width), 100000),
+                               int(Qt.TextWordWrap), text)
+        return rect.height() + 2
+    return fm.height() + 2
+
+
+def _measure_card_height(card, width: int) -> int:
+    """按给定卡片宽度估算书卡应有的高度。
+
+    为什么不用 ``card.sizeHint()`` / ``heightForWidth()``：QVBoxLayout 在
+    「嵌套布局 + 自动换行 QLabel」组合下会少算一行（Qt 已知限制），导致简介
+    最后一行被裁掉半截。这里直接对每个标签调用 ``heightForWidth`` 累加，
+    结果稳定；封面高度与上下内边距作为下限兜底。
+    """
+    layout = card.layout()
+    margins = layout.contentsMargins() if layout is not None else None
+    left = margins.left() if margins is not None else 12
+    right = margins.right() if margins is not None else 12
+    top = margins.top() if margins is not None else 10
+    bottom = margins.bottom() if margins is not None else 10
+    gap = layout.spacing() if layout is not None else 12
+    cover_w = card.cover.width() if getattr(card, "cover", None) is not None else 60
+    text_w = max(60, width - left - right - cover_w - gap - 20)
+
+    total = top + bottom
+    labels = [card.title_label, card.meta_label, card.tag_label, card.intro_label]
+    shown = [lb for lb in labels if lb is not None and (lb.isVisible() or lb.text())]
+    for lb in shown:
+        total += _label_wrapped_height(lb, text_w)
+    if len(shown) > 1:
+        # info 区固定 3px 行距（见 BookCard._build）
+        total += 3 * (len(shown) - 1)
+    cover_h = card.cover.height() if getattr(card, "cover", None) is not None else 80
+    return max(88, total, cover_h + top + bottom)
 
 
 def _intro_text(intro: str) -> str:
@@ -461,7 +510,7 @@ class BookCardList(QListWidget):
             item.setHidden(False)
             if isinstance(card, BookCard):
                 card.set_book(book)
-                item.setSizeHint(card.sizeHint())
+        self.relayout_items()
         # 多余卡片隐藏并停封面线程，但不销毁：下次换批还能直接复用
         for i in range(n, self.count()):
             item = self.item(i)
@@ -500,3 +549,34 @@ class BookCardList(QListWidget):
         card = self.itemWidget(item)
         if isinstance(card, BookCard):
             self.book_selected.emit(card.book)
+
+    # ------------------------------------------------------------------ 高度自适应
+
+    def relayout_items(self) -> None:
+        """按当前列表宽度重算每张卡片的行高。
+
+        根因：原实现用 ``card.sizeHint()`` 直接当 item 高度，而 sizeHint 是在
+        卡片默认宽度（约 333px，未布局时）下算出来的——宽度一变，简介的换行
+        行数就变，item 高度却还是旧值，多出来的那一行被 QLabel 裁掉半截
+        （用户看到的就是"简介文字被切一半"）。这里按真实视口宽度调用
+        heightForWidth 重新取高度，宽度过窄时留出最低高度兜底。
+        """
+        w = max(240, self.viewport().width() - 8)
+        for i in range(self.count()):
+            item = self.item(i)
+            card = self.itemWidget(item)
+            if not isinstance(card, BookCard):
+                continue
+            # +4 是列表 item 的上下 padding（QSS: ::item { padding: 2px; }），
+            # 不计入的话卡片会被压掉 4px，简介最后一行仍会缺一角。
+            item.setSizeHint(QSize(w, _measure_card_height(card, w) + 4))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        # 宽度变化会让简介换行行数变化，延后一帧重排，避免在布局过程中反复设置
+        if not hasattr(self, "_relayout_timer"):
+            self._relayout_timer = QTimer(self)
+            self._relayout_timer.setSingleShot(True)
+            self._relayout_timer.setInterval(0)
+            self._relayout_timer.timeout.connect(self.relayout_items)
+        self._relayout_timer.start()

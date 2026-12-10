@@ -813,7 +813,7 @@ class DownloadDialog(QDialog):
             self._qimao_hd_group = grp
 
         # 分区标题：EPUB 排版
-        lay.addWidget(self._section_title("✨", "EPUB 排版", "仅 EPUB 生效"))
+        lay.addWidget(self._section_title("✨", tr("dlg.epub_section")))
 
         # ===== EPUB 排版选项（仅 EPUB 生效，只影响本次下载）=====
         epub_group = QGroupBox(tr("dlg.epub_group"))
@@ -991,6 +991,10 @@ class DownloadDialog(QDialog):
 
         self._sync_hero_ui()
         self._sync_tail_ui()
+        # 记住分组以便随格式显隐：选 txt/chapter 时整块折叠，避免用户以为
+        # 这些排版项对当前格式也生效（此前它们一直显示，改了却毫无效果）。
+        self._epub_group = epub_group
+        self._sync_epub_group_visibility()
         lay.addWidget(epub_group)
 
         # ===== 分卷导出（仅文库8；番茄/七猫完全不显示本面板）=====
@@ -1008,6 +1012,8 @@ class DownloadDialog(QDialog):
         self.start_spin.valueChanged.connect(self._update_preview)
         self.end_spin.valueChanged.connect(self._update_preview)
         self.fmt_combo.currentTextChanged.connect(self._update_preview)
+        self.fmt_combo.currentTextChanged.connect(
+            lambda _t: self._sync_epub_group_visibility())
 
         # 按钮
         btns = QHBoxLayout()
@@ -1954,6 +1960,13 @@ class DownloadDialog(QDialog):
             self.hd_url_edit.clear()
         if self.hd_progress is not None:
             self.hd_progress.setText("")
+
+    def _sync_epub_group_visibility(self) -> None:
+        """EPUB 排版分组只在 EPUB 格式下显示。"""
+        grp = getattr(self, "_epub_group", None)
+        if grp is None:
+            return
+        grp.setVisible(self.fmt_combo.currentText() == "epub")
 
     # ---------- 预览与输出 ----------
     def _update_preview(self) -> None:

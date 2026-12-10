@@ -11,6 +11,8 @@
 - 圆角卡片 + 细边框 + 轻分割线，整体克制、低饱和
 """
 
+import os
+
 # ---- 配色常量 ----
 BG = "#181818"           # 主背景（近黑）
 BG_TOP = "#1e1e1e"       # 顶栏背景
@@ -40,6 +42,37 @@ ACCENT_PALETTES = {
 ACCENT_LABELS = {
     "purple": "紫", "cyan": "青", "blue": "蓝", "green": "绿", "orange": "橙",
 }
+
+
+def combo_arrow_url(dark: bool) -> str:
+    """QComboBox 下拉箭头图片的 QSS url()。
+
+    Qt 的 ``::down-arrow`` 只认 ``image``（url / none），**不支持**用
+    ``border-left/right/top`` 拼 CSS 三角形；旧写法在 Qt 里退化成一根
+    1px 小竖条（深色主题下几乎看不见），全项目所有下拉框都受影响。
+    这里改为引用两张随包 PNG（深色主题=浅灰箭头，浅色主题=深灰箭头）。
+    资源缺失时返回空串，调用方回退到 Qt 默认箭头。
+    """
+    return _arrow_url("combo_arrow", dark)
+
+
+def spin_arrow_url(dark: bool, up: bool) -> str:
+    """QSpinBox 上下微调按钮的箭头图片 url()（同为 Qt 不认 CSS 三角的补齐）。"""
+    return _arrow_url("spin_up" if up else "spin_down", dark)
+
+
+def _arrow_url(prefix: str, dark: bool) -> str:
+    """按「前缀 + 主题」拼出 assets 下箭头 PNG 的 QSS url()。"""
+    name = f"{prefix}_{'dark' if dark else 'light'}.png"
+    try:
+        from .resource_path import resource_path
+        path = resource_path("assets", name)
+    except Exception:  # noqa: BLE001 - 资源层不可用时不应让样式构建失败
+        return ""
+    if not os.path.isfile(path):
+        return ""
+    # QSS 的 url() 在 Windows 上需正斜杠，且含空格时要用引号
+    return f'url("{path.replace(chr(92), "/")}")'
 
 
 def modern_scrollbar_qss(dark: bool = True) -> str:
@@ -336,11 +369,10 @@ QComboBox {{
 QComboBox:hover {{ border-color: {ACCENT_DARK}; }}
 QComboBox::drop-down {{ border: none; width: 24px; }}
 QComboBox::down-arrow {{
-    image: none;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 6px solid {TEXT_DIM};
-    margin-right: 10px;
+    image: {combo_arrow_url(True)};
+    width: 12px;
+    height: 8px;
+    margin-right: 8px;
 }}
 QComboBox QAbstractItemView {{
     background-color: {BG_CARD};
@@ -356,6 +388,11 @@ QSpinBox {{
     padding: 6px 10px;
     color: {TEXT};
 }}
+/* 上下微调箭头：Qt 默认箭头在深色底上几乎不可见（用户看到"两个小横线"），
+   与下拉框同样问题，这里只替换箭头图片，按钮尺寸交由 Qt 自己算，
+   避免自定义 subcontrol 把数字挤出边框。 */
+QSpinBox::up-arrow {{ image: {spin_arrow_url(True, True)}; width: 8px; height: 5px; }}
+QSpinBox::down-arrow {{ image: {spin_arrow_url(True, False)}; width: 8px; height: 5px; }}
 
 /* ============ 表格 ============ */
 QTableWidget {{
@@ -560,6 +597,10 @@ QPushButton#searchToolTab {{ background: #fff; color: #888; border: 1px solid #d
 QPushButton#searchToolTab:hover {{ border-color: {ACCENT_DARK}; color: #555; }}
 QPushButton#searchToolTab:checked {{ background: {ACCENT_DARK}; color: #fff; border: none; }}
 QComboBox, QSpinBox {{ background: #fff; border: 1px solid #d5d5d5; border-radius: 8px; padding: 6px 12px; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: {combo_arrow_url(False)}; width: 12px; height: 8px; margin-right: 8px; }}
+QSpinBox::up-arrow {{ image: {spin_arrow_url(False, True)}; width: 8px; height: 5px; }}
+QSpinBox::down-arrow {{ image: {spin_arrow_url(False, False)}; width: 8px; height: 5px; }}
 QTableWidget {{ background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
                 gridline-color: #eee; selection-background-color: #d9c9f0; }}
 QHeaderView {{ background: #fafafa; border: none; }}

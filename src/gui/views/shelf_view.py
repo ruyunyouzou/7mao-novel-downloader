@@ -316,9 +316,23 @@ class ShelfView(QWidget):
         if not paths:
             return
         count = 0
+        skipped = 0
         for path in paths:
             title = os.path.splitext(os.path.basename(path))[0]
             fmt = "epub" if path.lower().endswith(".epub") else "txt"
+            # 重复导入同一文件：本地书的 book_id 恒为空，shelf_add 的
+            # book_id+format 去重对它们完全失效，会把同一个文件叠成多条记录。
+            # 这里按绝对路径先查一遍。
+            abspath = os.path.abspath(path)
+            dup = None
+            for e in self.store.shelf_all():
+                if str(e.get("file_path") or "") and \
+                        os.path.abspath(str(e.get("file_path"))) == abspath:
+                    dup = e
+                    break
+            if dup is not None:
+                skipped += 1
+                continue
             self.store.shelf_add({
                 "book_id": "", "title": title, "author": "本地导入",
                 "format": fmt, "words_num": "", "file_path": path,
@@ -326,8 +340,12 @@ class ShelfView(QWidget):
             })
             count += 1
         self.refresh()
-        QMessageBox.information(self, tr("common.import_done"),
+        if count:
+            QMessageBox.information(self, tr("common.import_done"),
                                     tr("common.imported_n", count=count))
+        elif skipped:
+            QMessageBox.information(self, tr("common.tip"),
+                                    tr("shelf.import_dup", n=skipped))
 
     def open_selected(self) -> None:
         entry = self._current_entry()
@@ -362,7 +380,7 @@ class ShelfView(QWidget):
             else:
                 subprocess.Popen(["xdg-open", path])
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.warning(None, "打开失败", str(exc))
+            QMessageBox.warning(None, tr("common.open_failed"), str(exc))
 
     def set_tags_selected(self) -> None:
         """为选中书设置标签（逗号分隔）。"""

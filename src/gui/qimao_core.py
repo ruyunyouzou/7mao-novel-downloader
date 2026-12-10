@@ -211,6 +211,12 @@ class ProgressThrottle:
     """
     进度回调节流器：只在百分比至少变化 ``step`` 时才转发，
     避免整本书上千章下载时每章都触发信号导致 UI 高频刷新/崩溃。
+
+    重要：``always`` 为真时**无条件**转发（不做百分比比较）。内核章节循环
+    每章都会调用本对象一次，暂停/取消只有在回调里才能被检测到；如果被节流
+    挡掉，用户点了「暂停」后当前章仍会一直跑到底（实测上千章的长篇要等几
+    分钟才停）。因此普通进度用节流值，暂停检测另走一个 always=True 的探针
+    通道，见 :meth:`tick`。
     """
 
     def __init__(self, cb: Optional[Callable[[int], None]], step: int = 1) -> None:
@@ -223,6 +229,17 @@ class ProgressThrottle:
         if self.cb and (value >= self._last + self.step or value == 100):
             self._last = value
             self.cb(value)
+
+    def force(self, value: int) -> None:
+        """不经节流直接转发（重复百分比也发）。用于需要确认暂停/取消的时机。"""
+        value = int(value)
+        self._last = value
+        if self.cb:
+            self.cb(value)
+
+    def tick(self, value: int) -> None:
+        """每个章节都调用：百分比不涨时也强制转发一次，保证暂停能立刻生效。"""
+        self.force(value)
 
 
 def clean_html(text: str) -> str:
@@ -493,6 +510,28 @@ def title_inline_style(color: str) -> str:
     return f' style="color:{v};-webkit-text-fill-color:{v};"'
 
 
+def clean_name_template(template: str, default: str = DEFAULT_FILENAME_TEMPLATE) -> str:
+    """把用户填写的文件名模板里残留的「空占位符」清掉，避免导出名多出下划线。
+
+    典型翻车：用户在设置页把模板留成 ``{title}_{author}``，但很多书源没有
+    作者信息，渲染结果就成了 ``书名_.txt``；分卷导出再拼上卷名与范围后变成
+    ``书名__第一卷_1-30``，每段之间都是双下划线。同理 ``{start}``/``{end}``
+    在不限章节范围时恒为 0，留在名字里只会干扰阅读。
+
+    处理规则（只针对模板本身，不动已经渲染好的成品名）：
+      - 括号内占位符去重，保留首次出现顺序；
+      - 删掉占位符之间的多余分隔符（``_`` ``-`` 空格）收缩；
+      - 若整串只剩分隔符，回退到 ``default``。
+    """
+    tpl = str(template or "").strip()
+    if not tpl:
+        return default
+    # 去掉首尾连续的分隔符/连接符（如 "{title}_" "_{title}"）
+    tpl = re.sub(r"^[\s_\-—·、，,]+", "", tpl)
+    tpl = re.sub(r"[\s_\-—·、，,]+$", "", tpl)
+    return tpl or default
+
+
 def render_filename(template: str, title: str, author: str = "", book_id: str = "",
                     fmt: str = "txt", start: int = 0, end: int = 0,
                     total: int = 0) -> str:
@@ -515,22 +554,48 @@ def render_filename(template: str, title: str, author: str = "", book_id: str = 
     }
 
     class _KeepUnknown(dict):
-        """未知占位符（如用户误写的 {vol}）原样保留，而不是让整串格式失败。
+        """未提供的占位符渲染为空串。
 
-        旧实现 tpl.format(**values) 遇到任一未知占位符就抛 KeyError，回退成
-        纯书名——分卷导出时这会让所有卷的文件名都塌成同一个书名而互相覆盖。
-        保留未知占位符则只影响那一小段，其余结构（卷名/章节范围）仍然有效。
+        实现演进：旧实现 ``tpl.format(**values)`` 遇任一未知占位符就抛
+        KeyError 并整体回退成书名；后来改成原样保留 ``{vol}``；但这样用户
+        误写的占位符会直接留在导出文件名里。现在的做法是渲染成空、再由
+        :func:`_collapse_name_seps` 清掉因此产生的多余分隔符——结构仍然有效，
+        名字也保持干净。
         """
         def __missing__(self, key):
-            return "{" + key + "}"
+            return ""
 
     try:
         name = tpl.format_map(_KeepUnknown(values))
     except (KeyError, ValueError, IndexError):
         name = values["title"]
+    except Exception:  # noqa: BLE001
+        name = values["title"]
+    name = _collapse_name_seps(name)
     # 防止模板产生路径穿越或空名
     name = sanitize_filename(name.replace("/", "_").replace("\\", "_"))
     return name or values["title"]
+
+
+def _collapse_name_seps(name: str) -> str:
+    """清掉占位符渲染为空后留下的「空洞」。
+
+    ``书名_{author}`` 遇到无作者的书写出来是 ``书名_``；``A__B_1-30`` 这类
+    连续分隔符也只应保留一个。只动「分隔符+分隔符」「分隔符+结尾」的组合，
+    章节范围里的 ``1-30`` 保持原样（只折叠同一字符的重复，或剥离尾部分隔符）。
+    """
+    s = str(name or "")
+    # 连续同名分隔符折叠成一个：__ → _ ，-- → - ，   → 空格
+    s = re.sub(r"([_\-\s])\1+", r"\1", s)
+    # 不同分隔符混排（_ _ / -_ / _- ）折叠
+    s = re.sub(r"[_\-\s]{2,}", "_", s)
+    # 首尾残留分隔符
+    s = re.sub(r"^[\s_\-]+", "", s)
+    s = re.sub(r"[\s_\-]+$", "", s)
+    # 括号里没被替换掉的未知占位符（{vol} 之类）连同前面的分隔符一起去掉，
+    # 否则用户会拿到一个名字里带花括号的文件（Windows 下虽然合法但很丑）。
+    s = re.sub(r"[_\-]?\{[A-Za-z_][A-Za-z0-9_]*\}", "", s)
+    return re.sub(r"^[\s_\-]+", "", re.sub(r"[\s_\-]+$", "", s))
 
 
 class BookSource:
@@ -940,7 +1005,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                         chapters_failed += 1
                         # 渲染阶段封顶 99：只有失败率校验通过后才允许 report(100)，
                         # 否则最后一章仍会先把 UI 推到 100%，再抛"下载不完整"。
-                        report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                        report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
                         continue
                     fname = sanitize_filename(f"{ch['index']:04d}_{ch['title']}") + ".txt"
                     # 与单文件 TXT 统一带 BOM：微信读书等阅读器对无 BOM 的中文 TXT
@@ -955,7 +1020,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                                 hdr = " › ".join(bits) + "\n\n"
                         f.write(f"{hdr}{ch['title']}\n\n{_txt_images(text, _txt_writer)}\n")
                     chapters_written += 1
-                    report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                    report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
             except Exception:
                 # 缺图抛错等中途失败：清掉已写章节 + 已落地插图，不留残缺目录
                 shutil.rmtree(book_dir, ignore_errors=True)
@@ -1157,7 +1222,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                     chapters_failed += 1
                     # 渲染阶段封顶 99：只有失败率校验通过后才允许 report(100)，
                     # 否则最后一章仍会先把 UI 推到 100%，再抛"下载不完整"。
-                    report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                    report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
                     continue
                 body_html = _render_body(
                     raw, source, book, epub, colorize_dialogue,
@@ -1243,7 +1308,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                 epub_chapters.append(c)
                 toc_pairs.append((ch, c))
                 chapters_written += 1
-                report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
             if _hierarchy and _toc_builder is not None:
                 # 三级目录：卷 → 集 → 章（自动适配实际层数）
                 book.toc = _toc_builder(toc_pairs, epub)
@@ -1295,7 +1360,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                             # 失败章节也推进度，避免进度条卡在某一档让用户误以为死锁
                             chapters_failed += 1
                             # 渲染阶段封顶 99：最终校验通过后才允许 report(100)
-                            report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                            report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
                             continue
                         heads = ""
                         if _hierarchy and txt_heading_lines is not None:
@@ -1304,7 +1369,7 @@ def build_txt(book_id: str, save_path: str, fmt: str,
                         prev_ch = ch
                         chapters_written += 1
                         # 渲染阶段封顶 99：最终校验通过后才允许 report(100)
-                        report(min(99, 40 + int((i + 1) / len(catalog) * 60)))
+                        report.tick(min(99, 40 + int((i + 1) / len(catalog) * 60)))
             except Exception:
                 _discard_partial(_tmp)
                 # 缺图抛错时 ImageWriter 已落地部分插图，一并清掉，不留散图

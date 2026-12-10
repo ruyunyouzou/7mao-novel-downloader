@@ -1148,16 +1148,22 @@ class ReaderView(QWidget):
             self._schedule_auto_next()
 
     def _on_mode_changed(self, mode: str) -> None:
-        """翻页模式下，滚动到底自动跳下一章。"""
-        if mode == "翻页":
+        """切换阅读模式；「翻页」模式下滚动到底自动跳下一章。
+
+        连接只建立一次（``_paging_hooked``），靠 ``_paging_mode`` 开关决定
+        是否生效。旧实现每次切模式都 connect，反复切换会累积多条连接，
+        一次滚动到底连续跳 2~3 章（用户表现为"翻页模式乱跳章"）。
+        """
+        if not getattr(self, "_paging_hooked", False):
             self.text.verticalScrollBar().valueChanged.connect(self._maybe_next_on_scroll)
-        else:
-            try:
-                self.text.verticalScrollBar().valueChanged.disconnect(self._maybe_next_on_scroll)
-            except Exception:  # noqa: BLE001
-                pass
+            self._paging_hooked = True
+        self._paging_mode = (mode == "翻页")
+        # 记住用户选择，重启后恢复
+        self._save_setting("reader_mode", str(mode or "滚动"))
 
     def _maybe_next_on_scroll(self, value: int) -> None:
+        if self._suppress_scroll or not getattr(self, "_paging_mode", False):
+            return  # 非翻页模式，或正在渲染/定位滚动条
         bar = self.text.verticalScrollBar()
         if bar.maximum() > 0 and value >= bar.maximum() - 2:
             if self.current_index < len(self.chapters) - 1:

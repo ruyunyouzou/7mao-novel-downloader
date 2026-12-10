@@ -594,7 +594,15 @@ class QueueView(QWidget):
         cc.addWidget(self.concurrent_label)
         self.concurrent_spin = QSpinBox()
         self.concurrent_spin.setRange(1, 8)
-        self.concurrent_spin.setValue(3)
+        # 并发数是队列的核心设置，用户调过之后必须记住：旧实现每次都从 3
+        # 重新开始，重启后"调到 8 又变回 3"，看起来像设置没生效。
+        try:
+            _cur_conc = int(self.store.settings_get("queue_concurrent", 3) or 3)
+        except (TypeError, ValueError):
+            _cur_conc = 3
+        self.concurrent_spin.setValue(max(1, min(8, _cur_conc)))
+        self.concurrent_spin.valueChanged.connect(
+            lambda v: self.store.settings_set("queue_concurrent", int(v)))
         cc.addWidget(self.concurrent_spin)
         bar.addWidget(card)
 

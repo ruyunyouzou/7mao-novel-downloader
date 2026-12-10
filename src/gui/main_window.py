@@ -121,21 +121,22 @@ class MainWindow(QMainWindow):
         _fd.configure_store(self.store)
         # 下载保存目录：按书源分流。七猫沿用历史 key（兼容用户已设置的目录），
         # 番茄用独立 key，缺省分别为 ~/七猫小说 与 ~/番茄小说。
-        _saved_dir = str(self.store.settings_get("default_save_dir", "") or "").strip()
-        self.default_save_dir = _saved_dir if _saved_dir and os.path.isdir(_saved_dir) \
-            else os.path.join(os.path.expanduser("~"), "七猫小说")
-        _fanqie_dir = str(self.store.settings_get("fanqie_save_dir", "") or "").strip()
-        self.fanqie_save_dir = _fanqie_dir if _fanqie_dir and os.path.isdir(_fanqie_dir) \
-            else os.path.join(os.path.expanduser("~"), "番茄小说")
-        _wenku8_dir = str(self.store.settings_get("wenku8_save_dir", "") or "").strip()
-        self.wenku8_save_dir = _wenku8_dir if _wenku8_dir and os.path.isdir(_wenku8_dir) \
-            else os.path.join(os.path.expanduser("~"), "文库8小说")
-        _bili_dir = str(self.store.settings_get("bilinovel_save_dir", "") or "").strip()
-        self.bilinovel_save_dir = _bili_dir if _bili_dir and os.path.isdir(_bili_dir) \
-            else os.path.join(os.path.expanduser("~"), "哔哩轻小说")
-        _gr_dir = str(self.store.settings_get("gui_rule_save_dir", "") or "").strip()
-        self.gui_rule_save_dir = _gr_dir if _gr_dir and os.path.isdir(_gr_dir) \
-            else os.path.join(os.path.expanduser("~"), "GUI规则书籍")
+        #
+        # 关键：启动时**只做占位、绝不覆盖用户配置**。此前判断条件带了
+        # ``os.path.isdir(_saved_dir)``，目录一旦暂时不可用（U 盘/移动硬盘没插、
+        # 网络盘未挂载、用户自己删了目录）就会被静默丢弃并换成默认目录，
+        # 下一次选目录时新值直接写回 settings，用户原来的设置永久丢失。
+        # 现在保留配置原值，仅在真正落盘时按需创建目录（见 _ensure_dir 用法）。
+        self.default_save_dir = self._resolve_dir_setting(
+            "default_save_dir", "七猫小说")
+        self.fanqie_save_dir = self._resolve_dir_setting(
+            "fanqie_save_dir", "番茄小说")
+        self.wenku8_save_dir = self._resolve_dir_setting(
+            "wenku8_save_dir", "文库8小说")
+        self.bilinovel_save_dir = self._resolve_dir_setting(
+            "bilinovel_save_dir", "哔哩轻小说")
+        self.gui_rule_save_dir = self._resolve_dir_setting(
+            "gui_rule_save_dir", "GUI规则书籍")
         # 动效模块读取设置：ui_motion / ui_motion_level / ui_low_power
         motion.bind_settings(lambda k, d: self.store.settings_get(k, d))
         # 通知/提示音模块读取设置
@@ -3520,6 +3521,17 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "恢复失败", str(exc))
 
+    def _resolve_dir_setting(self, key: str, folder: str) -> str:
+        """读取保存目录配置：配过就用配置值（即使当前不可访问），否则用默认目录。
+
+        配置值不做 isdir 校验——外接盘/网络盘离线时目录本来就不存在，
+        但用户的设置必须原样保留，等盘回来还能继续用。
+        """
+        saved = str(self.store.settings_get(key, "") or "").strip()
+        if saved:
+            return saved
+        return os.path.join(os.path.expanduser("~"), folder)
+
     def resolve_save_dir(self, source: str = "") -> str:
         """按书源解析保存目录：番茄/文库8各进独立目录，其余（七猫/未知）进七猫目录。"""
         key = str(source or "").strip().lower()
@@ -3615,9 +3627,13 @@ class MainWindow(QMainWindow):
 
     def _save_filename_template(self) -> None:
         """保存设置页中的导出文件名模板。"""
-        tpl = self.settings_template.text().strip() or "{title}"
+        from .qimao_core import clean_name_template
+        raw = self.settings_template.text()
+        tpl = clean_name_template(raw)
         self.store.settings_set("filename_template", tpl)
         self.settings_template.setText(tpl)
+        if tpl != raw.strip():
+            self.log(f"导出文件名模板已规范化：{raw.strip()!r} → {tpl!r}")
         self.log(f"导出文件名模板已保存：{tpl}")
 
     def _show_about(self) -> None:

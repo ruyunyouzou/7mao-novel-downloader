@@ -66,7 +66,10 @@ def test_render_filename_keeps_unknown_placeholder_structure():
     # 修复前：name == "书名"（丢掉章节范围，多卷互相覆盖）
     assert name != "书名"
     assert "书名" in name and "1-10" in name
-    assert "{vol}" in name  # 未知占位符原样保留
+    # v6.0.32 起未知占位符渲染为空并清掉多余分隔符：用户不该拿到带花括号
+    # 的文件名，{vol} 这类拼错的占位符只应留下一段空白，而不是残留字面量。
+    assert "{" not in name and "}" not in name
+    assert name == "书名_1-10"
 
 
 def test_render_filename_normal_template_unchanged():

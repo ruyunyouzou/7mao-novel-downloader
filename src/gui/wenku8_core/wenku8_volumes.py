@@ -325,9 +325,16 @@ def volume_filename_template(base_template: str, vol_name: str) -> str:
 
     卷名里的花括号会破坏 str.format，统一剔除；斜杠等非法字符由
     build_txt 内的 sanitize_filename 处理。
+
+    base_template 会先过一遍 clean_name_template：用户在设置页留成
+    ``{title}_`` 时，直接拼卷名会得到 ``书名__第一卷_1-30`` 这种双下划线。
     """
+    try:
+        from ..qimao_core import clean_name_template as _clean_tpl
+        base = _clean_tpl(base_template)
+    except Exception:  # noqa: BLE001
+        base = str(base_template or "").strip() or "{title}"
     vol = _clean(vol_name).replace("{", "").replace("}", "") or "卷"
-    base = str(base_template or "").strip() or "{title}"
     return f"{base}_{vol}_{{start}}-{{end}}"
 
 
