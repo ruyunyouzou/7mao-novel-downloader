@@ -4,13 +4,13 @@
 里再写死版本字符串，避免再次出现「标题栏 v1.0.0、CLI v4.0.2、更新检查 1.0.0」
 三处不一致的问题。
 
-版本号语义：沿用上游 CLI 的 4.x 主线（CLI 当前 v4.0.2），本 GUI 在其上做了
-大量增强。发布新版时只需改 APP_VERSION 一处。
+版本号语义：GUI 自有主线（已从早期沿用的 CLI 4.x 主线独立演进到 6.x），
+本 GUI 做了大量增强。发布新版时只需改 APP_VERSION 一处。
 """
 
 from __future__ import annotations
 
-APP_VERSION = "6.0.31"
+APP_VERSION = "6.1.0"
 
 # 展示用完整字符串（标题栏 / 关于 / 页脚统一）
 VERSION_LABEL = f"v{APP_VERSION}"
