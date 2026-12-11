@@ -94,3 +94,16 @@ def test_txt_images_doc_claims_strict(monkeypatch):
         assert False, "应该抛 QimaoError"
     except C.QimaoError:
         pass
+
+
+def test_sanitize_filename_strips_control_chars():
+    """fuzz 发现：书名含 NUL 时 open() 抛 embedded null byte，下载静默失败。"""
+    import os
+    import tempfile
+    assert C.sanitize_filename("a\x00b") == "a_b"
+    assert C.sanitize_filename("\x01\x02test") == "__test"
+    # 清洗后的名字必须真能用来建文件（端到端）
+    path = os.path.join(tempfile.mkdtemp(), C.sanitize_filename("a\x00b"))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("ok")
+    assert os.path.isfile(path)

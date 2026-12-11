@@ -64,6 +64,22 @@ def test_NaN与无穷不落盘():
     assert ds.progress_save("c", 1, 0, float("-inf"))["percent"] == 0.0
 
 
+def test_章节号与滚动位置为无穷不崩溃():
+    """fuzz 发现：int(float('inf')) 抛 OverflowError 让保存进度直接崩溃。
+
+    外部可写的 progress.json 里若被同步工具/手工编辑塞入 Infinity，
+    chapter_index/scroll 字段会击穿旧的 _as_int（只挡了 NaN）。
+    """
+    ds = DataStore(tempfile.mkdtemp())
+    for bad in (float("inf"), float("-inf"), float("nan")):
+        rec = ds.progress_save("k", bad, bad, 50.0)
+        assert rec["chapter_index"] == 0
+        assert rec["scroll"] == 0
+    # 落盘后再读回也必须干净，且后续写入不会崩
+    assert ds.progress_get("k")["chapter_index"] == 0
+    assert ds.progress_save("k", 3, 10, 20.0)["chapter_index"] == 3
+
+
 # ---------------------------------------------------------------- 视图层
 
 def test_脏进度下阅读器能正常打开():

@@ -403,7 +403,9 @@ def sanitize_filename(name: str) -> str:
       ``open()`` 抛 ``OSError: File name too long``，用户侧表现为
       「下载到一半莫名失败、没有任何提示」。此前只替换字符不截断。
     """
-    s = re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()
+    # \x00-\x1f 控制字符（尤其 NUL）必须清洗：NUL 会让 open() 抛
+    # "embedded null byte"，下载到写文件阶段才失败，界面只显示「下载失败」。
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(name or "")).strip()
     s = _truncate_bytes(s)
     # 截断可能把结尾切成空格/点（Windows 不允许文件名以 . 或空格结尾）
     return s.rstrip(" .")

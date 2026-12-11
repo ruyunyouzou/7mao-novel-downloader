@@ -219,3 +219,48 @@ def test_queue_update_找不到任务必须返回False(tmp_path):
     store.queue_add({"id": "t1", "status": "waiting"})
     assert store.queue_update("t1", {"progress": 37}, save=False) is True
     assert store.queue_find("t1")["progress"] == 37
+
+
+def test_缺身份字段的书不得被误去重():
+    """fuzz 并发探针发现：连续添加没有 book_id/format 的书只剩一本。
+
+    原去重条件 ``None == None and None == None`` 把不同书误判成同一本，
+    批量导入/旧数据场景下静默丢书。
+    """
+    ds = DataStore(tempfile.mkdtemp())
+    for i in range(5):
+        ds.shelf_add({"title": f"无ID书{i}", "file_path": f"/a/{i}.txt"})
+    assert len(ds.shelf_all()) == 5
+
+
+def test_去重仍遵循book_id加format语义():
+    ds = DataStore(tempfile.mkdtemp())
+    ds.shelf_add({"book_id": "b1", "format": "txt", "title": "原版"})
+    ds.shelf_add({"book_id": "b1", "format": "epub", "title": "epub"})
+    ds.shelf_add({"book_id": "b1", "format": "txt", "title": "更新"})
+    rows = ds.shelf_all()
+    assert len(rows) == 2  # txt 被更新，epub 独立
+    assert {x["title"] for x in rows} == {"更新", "epub"}
+
+
+def test_settings不可序列化值不得假成功():
+    """fuzz 发现：settings_set(set) 磁盘写失败却更新缓存，重启后设置丢失。"""
+    ds = DataStore(tempfile.mkdtemp())
+    ds.settings_set("good", "v1")
+    ds.settings_set("bad", {1, 2, 3})  # set 不可 JSON 序列化
+    assert ds.settings_get("bad", "MISS") == "MISS"  # 内存也不该有
+    assert "bad" not in json.load(open(ds.settings_path, encoding="utf-8"))
+    assert DataStore(ds.base_dir).settings_get("good") == "v1"
+
+
+def test_settings拒绝NaN与Infinity非标准JSON():
+    ds = DataStore(tempfile.mkdtemp())
+    ds.settings_set("valid", 1)  # 先建一个合法文件
+    ds.settings_set("nan", float("nan"))
+    ds.settings_set("inf", float("inf"))
+    assert ds.settings_get("nan", "MISS") == "MISS"
+    assert ds.settings_get("inf", "MISS") == "MISS"
+    # 磁盘文件必须是严格 JSON（WebDAV 同步/其他工具能解析）
+    raw = open(ds.settings_path, encoding="utf-8").read()
+    json.loads(raw, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+    assert json.loads(raw) == {"valid": 1}

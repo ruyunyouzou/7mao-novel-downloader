@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Dict, List
@@ -25,14 +26,19 @@ def _to_percent(value: Any) -> float:
 
 def _as_int(value: Any, default: int = 0) -> int:
     """安全转整数（read_history 里 chapter_index 可能缺失或为脏值）。"""
+    if isinstance(value, float) and not math.isfinite(value):
+        # Infinity/NaN 来自被手工或同步工具写脏的 read_history.json；
+        # int(inf) 抛 OverflowError 会让整个统计页白屏。
+        return default
     try:
         if isinstance(value, bool):
             return int(value)
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         try:
-            return int(float(str(value).strip()))
-        except (TypeError, ValueError):
+            f = float(str(value).strip())
+            return int(f) if math.isfinite(f) else default
+        except (TypeError, ValueError, OverflowError):
             return default
 
 

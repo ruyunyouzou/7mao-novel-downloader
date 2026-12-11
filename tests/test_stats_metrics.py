@@ -128,3 +128,21 @@ def test_中文数字字数会计入累计():
     shelf = [{"words_num": "十二万字"}, {"words_num": "一万二"}]
     s = build_stats(_Store([], shelf=shelf))
     assert s["total_words"] == 120000 + 12000
+
+
+def test_阅读历史章节号为无穷不白屏():
+    """fuzz 发现：read_history 里 chapter_index=Infinity 让统计页整页崩溃。
+
+    磁盘数据外部可写（手工编辑/同步工具），build_stats 必须有兜底。
+    """
+    history = [
+        {"title": "书A", "chapter_index": float("inf"), "time": "2026-01-01 10:00:00"},
+        {"title": "书B", "chapter_index": float("-inf"), "time": "2026-01-02 10:00:00"},
+        {"title": "书C", "chapter_index": float("nan"), "time": "2026-01-03 10:00:00"},
+        {"title": "书D", "chapter_index": "Infinity", "time": "2026-01-04 10:00:00"},
+        {"title": "书E", "chapter_index": 7, "time": "2026-01-05 10:00:00"},
+    ]
+    s = build_stats(_Store(history))
+    # 4 个脏值归一为 0 后各 +1 = 4，正常值 7 +1 = 8，合计 12
+    assert s["chapter_opens"] == 12
+    assert s["read_events"] == 5

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -360,7 +361,16 @@ class DataStore:
             entry.setdefault("id", self.new_id())
             entry.setdefault("added_at", _now())
             for i, existing in enumerate(self._shelf):
-                if existing.get("book_id") == entry.get("book_id") and existing.get("format") == entry.get("format"):
+                # 去重以 book_id 为主身份：旧数据/批量导入的书可能缺字段，
+                # 此时 None == None 会把完全不同的书误判成同一本（静默丢书）。
+                # 要求 book_id 真实存在且相等；format 保持原比较（同 book_id
+                # 且都无 format 的旧记录仍算同一本，符合既有语义）。
+                e_bid, x_bid = entry.get("book_id"), existing.get("book_id")
+                same_identity = (
+                    e_bid is not None and x_bid is not None and e_bid == x_bid
+                    and entry.get("format") == existing.get("format")
+                )
+                if same_identity:
                     entry["id"] = existing["id"]
                     entry["added_at"] = existing["added_at"]
                     self._shelf[i] = entry
@@ -582,7 +592,9 @@ class DataStore:
         if isinstance(value, int):
             return value
         if isinstance(value, float):
-            return int(value) if value == value else default  # 排除 NaN
+            # NaN 与 ±Inf 都不是合法章节号：int(inf) 会抛 OverflowError，
+            # 曾导致外部手改 progress.json 塞入 Infinity 后「保存进度直接崩溃」。
+            return int(value) if math.isfinite(value) else default
         try:
             return int(str(value).strip())
         except (TypeError, ValueError):
@@ -713,9 +725,21 @@ class DataStore:
             data = dict(self._settings_data())
             # 同样防止调用方写完 settings_set 后又改手里的可变对象污染缓存
             data[key] = deepcopy(value) if isinstance(value, (dict, list)) else value
-            self._atomic_write(self.settings_path, data)
+            # 写盘前先做严格 JSON 预检：set/bytes/自定义对象不可序列化，
+            # NaN/Inf 会被写成非标准 JSON（NaN/Infinity），都会让 _atomic_write
+            # 静默失败或产出别的工具读不了的文件。原实现即使写失败也更新缓存，
+            # 造成「界面显示成功、重启后设置丢失」的静默错。这里预检失败就
+            # 整体放弃写入，磁盘与缓存保持一致。allow_nan=False 拒绝非标准常量。
+            try:
+                json.dumps(data, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                logger.error(f"设置值无法序列化，已拒绝写入：{key}",
+                             exc=exc, tag="datastore")
+                return
+            if not self._atomic_write(self.settings_path, data):
+                # 写盘失败（权限/磁盘满）：不要污染缓存，否则内存假成功。
+                return
             # 落盘后文件签名已变，主动同步缓存，避免下一次 get 再读一遍磁盘。
-            # force=True 跳过 2 秒复核窗口，否则会把「刚写的值」判成「没变」。
             _SETTINGS_CACHE[self.settings_path] = (
                 self._settings_sig(self.settings_path), data)
 
