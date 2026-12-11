@@ -74,7 +74,7 @@ class ShelfView(QWidget):
 
         # ===== 工具栏：三组卡片 =====
         # 第一行：筛选卡片（占满整行，搜索框不拥挤）
-        filter_card, filter_body = self._make_group_card("shelf.group_filter", GROUP_ICONS["filter"])
+        filter_card, filter_body = self._make_group_card("shelf.group_filter")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(tr("shelf.filter"))
         self.search_edit.textChanged.connect(self._on_search_changed)
@@ -92,7 +92,7 @@ class ShelfView(QWidget):
         op_row = QHBoxLayout()
         op_row.setSpacing(8)
 
-        read_card, read_body = self._make_group_card("shelf.group_read", GROUP_ICONS["read"])
+        read_card, read_body = self._make_group_card("shelf.group_read")
         self.btn_read = QPushButton(tr("shelf.read"))
         self.btn_read.clicked.connect(self.read_selected)
         read_body.addWidget(self.btn_read)
@@ -105,7 +105,7 @@ class ShelfView(QWidget):
         read_body.addStretch()
         op_row.addWidget(read_card, 1)
 
-        file_card, file_body = self._make_group_card("shelf.group_file", GROUP_ICONS["file"])
+        file_card, file_body = self._make_group_card("shelf.group_file")
         self.btn_import = QPushButton(tr("shelf.import_local"))
         self.btn_import.clicked.connect(self.import_local)
         file_body.addWidget(self.btn_import)
@@ -168,8 +168,11 @@ class ShelfView(QWidget):
         # 统一给国徽图标染色（主题色）
         self._apply_nation_icons()
 
-    def _make_group_card(self, title_key: str, icon_name: str):
-        """创建一张分组卡片，返回 (card, 用于放按钮的 QHBoxLayout)。"""
+    def _make_group_card(self, title_key: str):
+        """创建一张分组卡片，返回 (card, 用于放按钮的 QHBoxLayout)。
+
+        国徽由 _apply_nation_icons() 按 GROUP_ICONS 统一设置，无需在此传 icon_name。
+        """
         card = QFrame()
         card.setObjectName("shelfGroupCard")
         root = QVBoxLayout(card)
