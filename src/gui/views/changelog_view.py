@@ -196,6 +196,29 @@ class _ReleaseFetcher(QThread):
         self.done.emit(blocks)
 
 
+class _UpdateCheckWorker(QThread):
+    """后台执行检查更新，避免更新页「检查更新」占主线程导致未响应。
+
+    ``check_update`` 会同步请求 manifest（含多镜像回退，单轮最长可达 24s），
+    放在主线程会直接把窗口卡死；这里统一挪到 worker 线程，UI 只收状态信号。
+    """
+
+    done = Signal(dict)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            from ..update_core import check_update
+
+            result = check_update(force_refresh=True)
+            if self.isInterruptionRequested():
+                return
+            self.done.emit(dict(result))
+        except Exception as exc:  # noqa: BLE001
+            if not self.isInterruptionRequested():
+                self.failed.emit(str(exc))
+
+
 # 时间轴各国徽节点按版本轮换使用的国徽（与软件现有 8 国国徽体系一致）
 _TIMELINE_NATIONS = (
     "mondstadt", "liyue", "inazuma", "sumeru", "fontaine", "natlan",
@@ -336,6 +359,7 @@ class ChangelogView(QWidget):
         self.main_window = main_window
         self.store = getattr(main_window, "store", None) or DataStore()
         self._fetcher: Optional[_ReleaseFetcher] = None
+        self._update_worker: Optional[_UpdateCheckWorker] = None
         self._local_blocks: List[Tuple[str, str]] = []
         self._remote_blocks: List[Tuple[str, str]] = []
         self._dark = True
@@ -499,25 +523,36 @@ class ChangelogView(QWidget):
 
     # ------------------------------------------------------------------ 操作
     def _check_update(self) -> None:
-        """检查更新：复用 update_core 四镜像渠道，结果交给现有更新对话框。"""
+        """检查更新：后台线程执行，主线程只收结果（避免窗口未响应）。"""
+        if self._update_worker is not None and self._update_worker.isRunning():
+            return
         self.check_btn.setEnabled(False)
         self.status_label.setText(tr("changelog.checking"))
-        try:
-            from ..update_core import check_update
-            result = check_update(force_refresh=True)
+        worker = _UpdateCheckWorker(self)
+        self._update_worker = worker
+        worker.done.connect(self._on_update_checked)
+        worker.failed.connect(self._on_update_check_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
 
-            def _done(r: Dict[str, Any]) -> None:
-                self.check_btn.setEnabled(True)
-                self.status_label.setText(r.get("message") or "")
-                if r.get("has_update"):
-                    from ..update_dialog import show_update_dialog
-                    show_update_dialog(r, self)
+    def _release_update_worker(self) -> None:
+        worker = self._update_worker
+        self._update_worker = None
+        if worker is not None and worker.isFinished():
+            worker.deleteLater()
 
-            # check_update 是同步的，这里在调用后直接处理结果
-            _done(result)
-        except Exception as exc:  # noqa: BLE001
-            self.check_btn.setEnabled(True)
-            self.status_label.setText(tr("changelog.check_fail", err=str(exc)[:80]))
+    def _on_update_checked(self, result: Dict[str, Any]) -> None:
+        self._release_update_worker()
+        self.check_btn.setEnabled(True)
+        self.status_label.setText(result.get("message") or "")
+        if result.get("has_update"):
+            from ..update_dialog import show_update_dialog
+            show_update_dialog(result, self)
+
+    def _on_update_check_failed(self, err: str) -> None:
+        self._release_update_worker()
+        self.check_btn.setEnabled(True)
+        self.status_label.setText(tr("changelog.check_fail", err=str(err)[:80]))
 
     def _open_releases(self) -> None:
         try:
